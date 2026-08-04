@@ -7,5 +7,5 @@
 ---
 
 - [README](https://github.com/FullmetalBober/Indexterity#readme)
-- [Decision log](https://github.com/FullmetalBober/Indexterity/blob/main/docs/decisions.md)
+- [Decision log](https://github.com/FullmetalBober/Indexterity/blob/HEAD/docs/decisions.md)
 - [Project board](https://github.com/users/FullmetalBober/projects/6)

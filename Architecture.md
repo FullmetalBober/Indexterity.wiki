@@ -4,7 +4,7 @@ How Indexterity is put together and why. This is the source of truth for the
 shape of the system; it describes **what is there now**, not history.
 
 The decision log that used to close this page lives in the repository instead —
-[`docs/decisions.md`](https://github.com/FullmetalBober/Indexterity/blob/main/docs/decisions.md).
+[`docs/decisions.md`](https://github.com/FullmetalBober/Indexterity/blob/HEAD/docs/decisions.md).
 It is versioned with the code on purpose, so a decision is reviewed in the same
 pull request as the change that makes it.
 

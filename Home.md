@@ -20,11 +20,11 @@ observe window, a pre-flight check and a read-latency regression test.
 - **[README](https://github.com/FullmetalBober/Indexterity#readme)** — what the
   product does and how to run it. It stays in the repository because that is the
   page GitHub shows first.
-- **[Decision log](https://github.com/FullmetalBober/Indexterity/blob/main/docs/decisions.md)**
+- **[Decision log](https://github.com/FullmetalBober/Indexterity/blob/HEAD/docs/decisions.md)**
   — every load-bearing choice and whether it is still open. In the repository so
   a decision is reviewed alongside the change that makes it, and so it can be
   `git blame`d.
-- **[Helm chart](https://github.com/FullmetalBober/Indexterity/tree/main/deploy/helm/indexterity)**
+- **[Helm chart](https://github.com/FullmetalBober/Indexterity/tree/HEAD/deploy/helm/indexterity)**
   — its README ships inside the chart artifact, so it lives with the chart.
 - **[Project board](https://github.com/users/FullmetalBober/projects/6)** — what
   is planned. Not duplicated here: two roadmaps in one repo is one roadmap and
