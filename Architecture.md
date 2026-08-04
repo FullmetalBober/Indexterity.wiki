@@ -69,6 +69,7 @@ Do **not** compete on auto-create on Atlas. Compete on safe cleanup everywhere.
 | Lint/format | **Biome** | one tool, strict |
 | API contracts | **oRPC** (`@orpc/contract` + `@orpc/nest` + OpenAPILink client) | typed contracts shared api ↔ web ↔ agent, zod 4 |
 | Data fetching (web) | **TanStack Query** (+ `@tanstack/react-router-ssr-query`) | every read and every write; the ssr-query package carries the cache across SSR (§14.2) |
+| Forms (web) | **TanStack Form** + shadcn `Field` | every form, validated against the api's own zod input schemas (§14.6) |
 | Job queue | **graphile-worker** | Postgres-backed jobs (no Redis) |
 | Crypto | **@noble/ciphers** | envelope encryption for secrets |
 | Metrics | **OpenTelemetry** (`@opentelemetry/sdk-metrics` + Prometheus exporter, wired once in `packages/metrics`) | api, worker and web each scraped on their own port (§15.1); alerts ship with the chart (§15.2) |
@@ -644,7 +645,10 @@ The nine are fixed; the point is that a tenth cannot be added quietly.
 
 - **oRPC** contracts live in `packages/contracts` and are shared by api, web, and
   agent — one source of truth for types, no codegen, no `any`. Zod schemas validate
-  at the boundary.
+  at the boundary. Split by direction: `schemas.ts` is what the api returns,
+  `inputs.ts` is what it accepts. Inputs are named rather than inline because the
+  dashboard's form fields validate against the same objects (§14.6), so a rule has
+  one definition and a route cannot refuse what a field accepted.
 - **Dashboard API:** oRPC (`@Implement` on Nest controllers) over Fastify;
   consumed by the web app through the oRPC OpenAPILink client.
 - **Agent channel (phase 2):** authenticated, outbound-initiated. The agent posts
@@ -670,7 +674,7 @@ Redis + BullMQ only if scale demands it.
 
 ---
 
-## 14. Web / dashboard (TanStack Start + Query + shadcn)
+## 14. Web / dashboard (TanStack Start + Query + Form + shadcn)
 
 ### 14.1 Routes
 
@@ -789,19 +793,32 @@ mutation cannot know about (a form to close, an error to show), which is why
 list should not have to know that leaving an org invalidates more than renaming
 one.
 
+**Values arrive with `mutate()`, not with the hook call.** They used to arrive
+with the hook call, and it worked, because they lived in the component's
+`useState` and were therefore current on every render. They live in a form store
+now (§14.6), which deliberately does *not* re-render the component when a field
+changes — so a closure captured at render submits whatever was typed before the
+last keystroke. The values belong to the submit, which is the moment the form
+hands them over.
+
 ### 14.3 Components
 
 The UI is built from **shadcn/ui** components (`components.json`, new-york,
 generated with the CLI into `src/components/ui`). Anything interactive comes
-from there rather than raw elements: Button, Input, Label, Card, Select,
+from there rather than raw elements: Button, Input, Label, Field, Card, Select,
 Checkbox, Separator, Alert, AlertDialog, Tooltip, Badge, Table, plus **sonner**
 for toasts. `~` is aliased to `src` in both tsconfig and Vite so future
 `shadcn add` output drops in unmodified.
 
-Two deliberate deviations. The generated sonner wrapper is rewritten to drop
-`next-themes` and its two `as` casts (the repo forbids assertions), and card
-headings stay real `<h3>`/`<dt>` elements rather than `CardTitle` on the
-landing page, because its heading outline is load-bearing for SEO.
+Three deliberate deviations, all of them the repo's own standards (§16) applied
+to generated code. The sonner wrapper is rewritten to drop `next-themes` and its
+two `as` casts (the repo forbids assertions). `Field` drops the registry's
+`role="group"`: a group with no accessible name announces nothing — the label
+names the control, not the wrapper — so it goes rather than being suppressed,
+and `FieldSet`, which is a real `<fieldset>`, is the component for grouping that
+is actually announced. And card headings stay real `<h3>`/`<dt>` elements rather
+than `CardTitle` on the landing page, because its heading outline is
+load-bearing for SEO.
 
 Every destructive or cluster-affecting action goes through `ConfirmButton`
 (AlertDialog) instead of `window.confirm`, so the dialog can show the exact
@@ -934,6 +951,79 @@ an ingress `/api` rule is that rule not working — a hop being paid on every ca
 that nothing else would report. The e2e suite runs with no proxy at all, which
 is what keeps this path from rotting: the proxy shape is covered by compose and
 the chart.
+
+### 14.6 Forms
+
+**TanStack Form, validated against the api's own input schemas.** Five forms —
+auth, connect-cluster, policy, team, reset-password — and between them they held
+around twenty `useState` calls; the sign-in form alone held seven for one form,
+one of which was a `busy` flag that had to be cleared on all four exits from the
+submit handler, including the early returns.
+
+Replacing the state was the smaller half. The larger half is that **client-side
+validation did not exist**: the form submitted whatever was typed and relayed the
+api's 400. The rules had only ever been written on the api, as inline
+`z.object({ ... })` literals inside `contract.ts`, so the fix was to name them
+rather than to write them again:
+
+```
+packages/contracts/src/
+  schemas.ts    what the api returns
+  inputs.ts     what it accepts — named, and composed into route inputs by
+                contract.ts, so there is exactly one definition of each rule
+```
+
+A field validates against the object the route validates against:
+
+```tsx
+<form.AppField name="password" validators={{ onChange: signInInput.shape.password }}>
+  {(field) => <field.TextField label="Password" type="password" />}
+</form.AppField>
+```
+
+Not a second copy of the rule — the same one. Which is also why the messages in
+`inputs.ts` are written to be read by a person standing in front of the field:
+they are now what the api says in a 400 *and* what appears under the box, and
+zod's default ("Too small: expected string to have >=1 characters") is wrong for
+a label even when it is right about the value.
+
+**better-auth is included by inversion.** Its `minPasswordLength` happens to
+default to 8, which is what the sign-up field needs to enforce — but a default
+that happens to agree is not a shared rule, so `auth.config.ts` now *sets* it
+from `PASSWORD_MIN_LENGTH` in `inputs.ts`. Move the constant and both move.
+
+#### The binding layer
+
+`src/components/form.tsx` is TanStack Form bound once to shadcn's **Field**
+primitives, exporting a `useAppForm` with pre-bound `TextField`, `NumberField`,
+`CheckboxField` and `SubmitButton`. Each field is then one line instead of ten,
+and there is one place that can forget an `aria-invalid`.
+
+shadcn's own `form` component is **not** usable here — it is react-hook-form's
+`Controller` with a wrapper around it. `field` (`Field` / `FieldLabel` /
+`FieldDescription` / `FieldError`) is the form-library-agnostic half of the same
+design, and is what shadcn's own TanStack Form guide composes against.
+
+#### Two things that only a test found
+
+- **The submit button is never disabled for being invalid.** Gating it on
+  `canSubmit` is the obvious wiring and the wrong one: `handleSubmit` already
+  refuses an invalid form, *and* it marks every field touched on the way, which
+  is what makes the errors appear at all. Gate the button and the policy form's
+  paired change-window hours reach a state where the button is grey, nothing is
+  highlighted, and no click will explain why — because filling one hour
+  invalidates the other before the reader has been anywhere near it. A disabled
+  button that cannot say why is worse than a button that refuses out loud.
+- **A half-set change window is refused, not silently completed.** The old code
+  nulled whichever hour had no partner, so a number the owner had just typed
+  vanished out of the box with no reason given.
+
+Errors are shown only once a field `isTouched`, so an empty untouched form is not
+a page of complaints; submit touches everything, so one click still lights up
+whatever is wrong. The one rule the api cannot own is the reset page's
+"repeat it" — the api is only ever sent a single password — so it is a field
+validator with `onChangeListenTo: ["password"]`, which re-checks the match when
+the *first* box changes and clears a mismatch the reader has already fixed.
 
 ---
 
