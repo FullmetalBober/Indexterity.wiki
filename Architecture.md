@@ -202,6 +202,51 @@ a quiet stretch) and **faster** (a genuinely dead pattern can be dropped without
 waiting the full conservative window). Before enough history exists to detect a
 cycle, fall back to `FLAT_ZERO` rules.
 
+#### Every trust threshold is a duration, never a count of collect intervals
+
+`minActiveHours: 72`, `recentHours: 12`, `minHistoryDays: 7`, `maxGapHours: 48` —
+all durations, and the first two were counts until Aug 2026. `minActiveIntervals:
+12` *was* three days of traffic and `recentWindow: 3` *was* the last twelve hours,
+but only because a collect interval happened to be six. Change the schedule from
+`0 */6 * * *` to `*/15` and the same numbers buy an eighth of the evidence: the
+engine starts calling indexes dead on three hours, with no code change, no config
+change, and nothing failing a test. Which is why this landed **before** any
+cadence change and not alongside one.
+
+`recentHours` is the one worth staring at. It is the line between
+`PERIODIC_ALIVE` and the **droppable** `PERIODIC_DEAD`, so as a snapshot count it
+meant that at a fifteen-minute cadence a nightly job which had simply not run yet
+today read as decommissioned.
+
+`minHistory` stays a count on purpose: it is how many data points separate a
+pattern from a flat line, which is a question about samples and not about time.
+`minHistoryDays` beside it is the durational half of the same gate.
+
+`activeHours` credits each interval at most the series' **median gap**, measured
+from the data — a pure engine cannot know what the scheduler is set to, and a
+cluster's history can span a cadence change anyway. Without that cap a single
+outage would credit its whole length as traffic the moment the counter had moved
+anywhere inside it, so one dark afternoon could manufacture the three days a drop
+needs. What a long interval tells you is that the collection was used *somewhere*
+in it, not throughout.
+
+#### Cadence
+
+`collect` runs every 6h, and a newly connected cluster is collected
+**immediately** — queued from `storeCluster`, best-effort, so a failed enqueue
+cannot turn a connect that already committed into an error the reader can do
+nothing about. Waiting up to six hours to see anything after connecting was the
+part of "6h is too long" worth fixing, and one job on connect fixes it without
+changing steady-state load.
+
+Shortening the steady-state cadence is now *safe* — none of the thresholds move
+with it — and the argument for it is correctness rather than freshness:
+`$indexStats` counters are cumulative, so the only record of a window is a
+snapshot taken inside it, and a mongod restart permanently loses the usage since
+the last snapshot. The blast radius is exactly one interval and shrinks linearly
+with the cadence. What is left is a cost question — how much collection load buys
+how much of that reduction — and it is deliberately not settled here.
+
 ### 6.4 Redundancy / merge rules
 
 An index is redundant when it is a **proper prefix** of another compound index —
