@@ -686,9 +686,9 @@ state, the cluster bar, the org switcher, sign out, and the nav.
 
 | route | renders | loader |
 |---|---|---|
-| `/app` (layout) | shell + `<Outlet/>` | `shell` — clusters, org, orgs |
-| `/app` (index) | ROI, recommendations, latency charts, per-collection footprint, policy | pipeline + telemetry + policy |
-| `/app/org` | members, roles, invites, plan | none — reads the `shell` key |
+| `/app` (layout) | shell + `<Outlet/>` | `clusters` + `org` + `orgs` |
+| `/app` (index) | ROI, recommendations, latency charts, per-collection footprint, policy | the seven per-cluster keys |
+| `/app/org` | members, roles, invites, plan | none — reads `org`, and only `org` |
 
 It was one 452-line route that fetched ten things for every navigation, so
 opening the team page pulled a latency series it never drew. Splitting it is
@@ -701,18 +701,70 @@ means the first.
 
 ### 14.2 Server state
 
-**TanStack Query owns every read and every write.** Four keys, grouped by what
-*changes* them rather than by what draws them:
+**TanStack Query owns every read and every write, and there is one key per api
+call.** Ten endpoints, ten keys:
 
-| key | moves when |
-|---|---|
-| `shell` | a cluster is connected or disconnected, an org is renamed, a member changes |
-| `pipeline` | every recommendation mutation — approve, undo, un-hide |
-| `telemetry` | the collector runs, hours apart |
-| `policy` | someone saves the policy form |
+| key | endpoint | invalidated by |
+|---|---|---|
+| `clusters` | `listClusters` | any cluster write |
+| `org` | `getOrg` | member/role/invite changes, a rename, **and creating or deleting a cluster** |
+| `orgs` | `listOrgs` | a rename |
+| `recommendations` | `listRecommendations` | approve, undo, un-hide |
+| `roi` | `getRoi` | approve, undo, un-hide |
+| `activity` | `listActions` | approve, undo, un-hide |
+| `latency` | `getLatency` | nothing — the collector moves it |
+| `latency-series` | `getLatencySeries` | nothing |
+| `collections` | `getCollections` | nothing |
+| `policy` | `getPolicy` | saving the policy form |
 
-Approving a recommendation invalidates one key. `router.invalidate()` appears
-nowhere in `apps/web/src`.
+`router.invalidate()` appears nowhere in `apps/web/src`.
+
+#### Why not group them by what changes them
+
+They were grouped that way — three keys, `shell`, `pipeline` and `telemetry`,
+each one a `Promise.all` over three endpoints cached as a single entry. It reads
+well and it was wrong: grouping by what *moves* a key is a claim about the writes,
+imposed on the reads. What the reads paid was concrete.
+
+- The org page fetched a cluster list it never draws, because the member list
+  shared an entry with it.
+- The latency chart could not fail without blanking the collection table beside
+  it — one rejected call inside the `Promise.all` emptied all three.
+- Flipping a cluster to live invalidated `shell`, so it refetched the team page's
+  member list as a side effect.
+
+The request count did not change: a blob of three was always three requests, and
+the `Promise.all` only decided when they were awaited. What changed is that three
+answers stopped sharing one cache line.
+
+Two things followed from the split.
+
+**Failures became query errors.** Each `queryFn` used to catch and return an
+empty payload, which put the error where no caller could see it. Now a rejection
+stays a rejection, `isError` is available to anything that wants to say more than
+"empty", and each read hook defaults to a stable empty value — so a dead read
+still costs its own panel and nothing else on the page. The loaders use
+`Promise.allSettled` for the same reason: a rejection there would take out the
+whole route instead of the one panel it belongs to.
+
+**`authed` / `apiDown` became a derivation.** It was the one thing the composite
+query was genuinely computing, and no endpoint answers it — it is an inference
+from how the reads failed. `useShell()` now derives it over the three org-level
+queries: a 401 on any of them means signed out and outranks a transport failure,
+anything else means the api could not be asked. Both are answers the layout knows
+how to draw, and there is a test per branch because the logic left a `try/catch`.
+
+#### The one coupling the coarse key was hiding
+
+`plan.clustersUsed` is part of the **org** payload — the api resolves plan usage
+server-side so the dashboard can show a limit before someone hits it. So the
+counter that reads "1 / 1 clusters" lives under `org` while the list it counts
+lives under `clusters`. The old `shell` key held both in one entry and refreshed
+the counter for free; splitting them made connecting a cluster leave a stale
+"0 / 1 clusters" on the team page. The e2e suite caught it. Creating or deleting a
+cluster now invalidates both keys, deliberately and with a test — which is the
+argument for granular keys rather than against them: the dependency was always
+there, and it was invisible.
 
 Route loaders remain the SSR entry point, but they **write through the router's
 query client** (`context.queryClient.ensureQueryData`) rather than returning
@@ -740,8 +792,8 @@ All of these are load-bearing:
 - **A key must mean one thing forever.** `["policy", null]` meant *no cluster*
   before one existed and *cluster X* after, because `null` resolves to "the
   first cluster" server-side. One entry, two answers. The dashboard loader
-  resolves the id against the `shell` first, by the same rule the cluster bar
-  uses, so the two cannot disagree either.
+  resolves the id against the `clusters` key first, by the same rule the cluster
+  bar uses, so the two cannot disagree either.
 - **A session change removes entries, it does not mark them stale.** Signing in,
   signing out and switching org replace *who is asking*, so `invalidateSession`
   refetches what is mounted — the reader keeps seeing something — and drops what
@@ -771,16 +823,21 @@ nothing else:
 ```
 lib/queries/
   client.ts     createAppQueryClient + invalidateSession
-  keys.ts       every key in the app
-  shell.ts      shellQuery(), useShell(), selectCluster()
-  pipeline.ts   telemetry.ts   policy.ts     one queryOptions factory each
+  keys.ts       every key in the app, one per api call
+  shell.ts      clusters/org/orgs queries, useShell(), selectCluster()
+  pipeline.ts   recommendations/roi/activity queries
+  telemetry.ts  latency/latency-series/collections queries
+  policy.ts     the policy query
   mutations/
     auth.ts   cluster.ts   org.ts   policy.ts   recommendations.ts
 ```
 
-One factory per key, shared by the loader and the component that draws it. They
-were inline in both places, so each key was written twice — and a key written
-twice is two keys, one of which nothing ever fills.
+The files still group by what moves a key, because that is a useful thing for a
+reader to see in one place — but each one now exports a factory and a hook *per
+endpoint*, and nothing in it fetches two things at once. One factory per key,
+shared by the loader and the component that draws it: they were inline in both
+places, so each key was written twice — and a key written twice is two keys, one
+of which nothing ever fills.
 
 #### Mutations
 
@@ -890,10 +947,11 @@ What went with it:
   internals.
 - **One network hop per call**, and the second copy of every contract type.
 
-Reads still catch rather than reject: a dead read renders an empty panel, not an
-error page, so `shell`, `pipeline`, `telemetry` and `policy` each own the empty
-shape they fall back to. The shell is the one that distinguishes 401 — signed
-out — from everything else, which is "the api could not be asked".
+A dead read still renders an empty panel rather than an error page, but the
+mechanism moved: the `queryFn` no longer catches, so the failure is a query error
+and each read *hook* owns the stable empty value it falls back to (§14.2). The
+401 case — signed out, as against "the api could not be asked" — is derived by
+`useShell()` across the three org-level queries rather than caught inside one.
 
 Auth is `better-auth/react`'s own client (`lib/auth-client.ts`) with no
 `baseURL`: it resolves one from `window.location.origin` and appends
