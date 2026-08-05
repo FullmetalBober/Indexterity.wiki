@@ -71,6 +71,7 @@ Do **not** compete on auto-create on Atlas. Compete on safe cleanup everywhere.
 | Data fetching (web) | **TanStack Query** (+ `@tanstack/react-router-ssr-query`) | every read and every write; the ssr-query package carries the cache across SSR (§14.2) |
 | Forms (web) | **TanStack Form** + shadcn `Field` | every form, validated against the api's own zod input schemas (§14.6) |
 | Tables (web) | **TanStack Table v9** + shadcn `Table` | sorting and filtering for the three dashboard tables (§14.7) |
+| Charts (web) | **TanStack Charts** (pre-1.0, wrapped) | the latency line charts; replaced recharts (§14.8) |
 | Job queue | **graphile-worker** | Postgres-backed jobs (no Redis) |
 | Crypto | **@noble/ciphers** | envelope encryption for secrets |
 | Metrics | **OpenTelemetry** (`@opentelemetry/sdk-metrics` + Prometheus exporter, wired once in `packages/metrics`) | api, worker and web each scraped on their own port (§15.1); alerts ship with the chart (§15.2) |
@@ -675,7 +676,7 @@ Redis + BullMQ only if scale demands it.
 
 ---
 
-## 14. Web / dashboard (TanStack Start + Query + Form + Table + shadcn)
+## 14. Web / dashboard (TanStack Start + Query + Form + Table + Charts + shadcn)
 
 ### 14.1 Routes
 
@@ -808,7 +809,8 @@ The UI is built from **shadcn/ui** components (`components.json`, new-york,
 generated with the CLI into `src/components/ui`). Anything interactive comes
 from there rather than raw elements: Button, Input, Label, Field, Card, Select,
 Checkbox, Separator, Alert, AlertDialog, Tooltip, Badge, Table, Empty, plus **sonner**
-for toasts. `~` is aliased to `src` in both tsconfig and Vite so future
+for toasts. The one registry item deliberately *not* used is `chart`, which is a
+recharts wrapper — see §14.8. `~` is aliased to `src` in both tsconfig and Vite so future
 `shadcn add` output drops in unmodified.
 
 Three deliberate deviations, all of them the repo's own standards (§16) applied
@@ -1087,6 +1089,57 @@ array widens them all and stops typechecking — the alternative being
 
 Sorting is announced with `aria-sort` on the header cell, so the state reaches a
 screen reader rather than living only in an arrow icon.
+
+### 14.8 Charts
+
+**TanStack Charts, pre-1.0, behind a wrapper.** The two latency panels are the
+only charts in the app. They were hand-rolled SVG, then recharts through shadcn's
+`chart` wrapper, and are now `@tanstack/charts` — a grammar-of-graphics library
+where a chart is a definition (marks, channels, scales) rather than a tree of
+components.
+
+The alternative was staying on shadcn Charts, which was the safe answer: recharts
+underneath, stable, already themed to the tokens, already installed. Two things
+decided against it.
+
+- **Size.** Removing recharts took the client bundle from **360,985 to 294,441
+  gzipped bytes** — 65 KiB, 18%. Measured by building both branches, not taken
+  from the library's own consumer-size figure; recharts pulls a set of d3
+  subpackages with it.
+- **SSR.** recharts 3 draws client-side only, so the panels shipped as reserved
+  empty boxes and filled in after hydration. A TanStack Charts scene is SVG
+  computed from a known size, so the server draws the lines. There is a
+  `renderToString` test for exactly this, because losing it would be a silent
+  regression back to a chart that pops in.
+
+#### Containing a pre-1.0 dependency
+
+0.6.5 at adoption, and the issue proposing it was written against 0.3.1 — that is
+the churn rate as a measured fact rather than a hypothetical. So the rule is that
+nothing about marks, channels or scales leaves one file:
+
+```
+components/latency-chart.tsx    LineChart({ title, unit, series }) — unchanged props
+```
+
+`app.index.tsx` passes the same three props it always did. A breaking release is
+one file to fix, and the callers cannot notice.
+
+#### What the grammar deleted
+
+- **The wide-row pivot.** recharts wants one row per timestamp with a column per
+  series; a mark takes tidy rows, one per series per timestamp. `toRows` is gone.
+- **Label slugging.** It existed only because a `db.coll` dataKey read as a nested
+  path in recharts. Series are keyed by a `z` channel now, dots and all.
+- **The client-only container.** `components/ui/chart.tsx` was shadcn's
+  `ResponsiveContainer` plus a tooltip; it went with recharts. A future
+  `shadcn add chart` would bring it back, which is worth knowing before running one.
+
+Nulls still break a line into a gap rather than reading as zero — `y` accepts
+`number | null` directly, so nothing has to be filtered first. The palette is
+still the validated one (§14.3's dataviz note), passed as an explicit colour
+domain and range so a series appearing or disappearing between collects cannot
+repaint the ones beside it.
 
 ---
 
