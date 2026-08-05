@@ -70,7 +70,7 @@ Do **not** compete on auto-create on Atlas. Compete on safe cleanup everywhere.
 | API contracts | **oRPC** (`@orpc/contract` + `@orpc/nest` + OpenAPILink client) | typed contracts shared api ↔ web ↔ agent, zod 4 |
 | Data fetching (web) | **TanStack Query** (+ `@tanstack/react-router-ssr-query`) | every read and every write; the ssr-query package carries the cache across SSR (§14.2) |
 | Forms (web) | **TanStack Form** + shadcn `Field` | every form, validated against the api's own zod input schemas (§14.6) |
-| Tables (web) | **TanStack Table v9** + shadcn `Table` | sorting and filtering for the three dashboard tables (§14.7) |
+| Tables (web) | **TanStack Table v9** + **TanStack Virtual** + shadcn `Table` | sorting and filtering for all three dashboard tables; the two unbounded ones virtualize (§14.7) |
 | Charts (web) | **TanStack Charts** (pre-1.0, wrapped) | the latency line charts; replaced recharts (§14.8) |
 | Job queue | **graphile-worker** | Postgres-backed jobs (no Redis) |
 | Crypto | **@noble/ciphers** | envelope encryption for secrets |
@@ -1157,6 +1157,54 @@ array widens them all and stops typechecking — the alternative being
 
 Sorting is announced with `aria-sort` on the header cell, so the state reaches a
 screen reader rather than living only in an arrow icon.
+
+#### Virtualizing the two unbounded ones
+
+Recommendations is collections × indexes; the per-collection footprint is one row
+per collection. Neither `listRecommendations` nor `getCollections` applies a limit,
+so both are bounded only by how big the customer is. Both take a `virtualize` prop
+on `DataTable`; the audit trail does not, because the api already caps it at fifty.
+
+Three things about *how* are the decision, not the library.
+
+- **Spacer rows, not absolute positioning.** The library's own table examples take
+  each `<tr>` out of the flow and place it with `transform`. Two things break when
+  you do: a row out of flow stops sharing the table's column widths, so the columns
+  lose alignment the moment you scroll, and it stops being a row to a screen
+  reader, which is most of what a `<table>` is for. Two `aria-hidden` spacer rows,
+  one above the window and one below, at the height the skipped rows would have
+  taken, buy the same DOM saving and cost the table nothing. `getAllByRole` skips
+  aria-hidden nodes, so every existing order and filter test kept working
+  unchanged — the same fact from the test side.
+- **The height is a maximum.** A cluster with four collections renders at its
+  natural height, with no scrollbar, looking exactly as it did. Only the long tail
+  caps and scrolls, and only the long tail was ever the problem. The header goes
+  `sticky` only when the body scrolls under it.
+- **`initialRect` is load-bearing.** The server has no element to measure, and
+  without it the virtualizer reports a viewport of zero and renders no rows — which
+  is precisely how a virtualized table silently stops being server-rendered, the
+  failure the TanStack DB spike had just demonstrated (§14.2). Handing it the
+  container's own maximum gives the server a screenful, and the client's first
+  render agrees because it starts from the same number. There is a `renderToString`
+  test asserting the first row is in the HTML and the last is not; the e2e SSR test
+  cannot see this, because the e2e cluster has no collected rows to draw.
+
+Row heights are measured rather than assumed — a recommendation's score cell grows
+a second line once a drop is scheduled, and its rationale is prose that wraps — so
+`estimateRowHeight` is only the opening guess and `measureElement` corrects it.
+
+**What this does not fix.** The payload is still unbounded: virtualizing is a
+render-cost fix, and a cluster with 20k recommendations still ships 20k rows of
+JSON and parses them. That wants a limit or a cursor on the contract, and no read
+in `packages/contracts` currently takes one.
+
+One consequence outside the app: jsdom performs no layout and reports
+`offsetHeight`/`offsetWidth` as 0, which are the exact two properties the
+virtualizer measures — for the container's viewport and for each row. Left at zero,
+a virtualized table sees a viewport of nothing and renders no rows, and every test
+about sorting or filtering fails on markup that is correct in a browser. So
+`vitest.setup.ts` shims both at a plausible scale, a 600px container over 40px
+rows, alongside the ResizeObserver and pointer-capture shims already there.
 
 ### 14.8 Charts
 
