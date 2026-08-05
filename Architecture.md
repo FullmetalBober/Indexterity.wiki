@@ -720,6 +720,56 @@ that honest:
   choice and is a trap: a caller that sets only `capturedAt` writes a row claiming
   a months-old reading was confirmed this instant, in the one field the gate
   consults. No default makes every insert say what it means.
+- **Runs cannot overlap, and the database holds that.** A generated
+  `span tstzrange(captured_at, last_seen_at, '[]')` plus
+  `EXCLUDE USING gist (index_id WITH =, span WITH &&)`. Every reader finds holes by
+  differencing `previous.last_seen_at → next.captured_at`, so an overlap is a
+  *negative* gap — which reads as no gap at all, the same failure by the back door.
+  Two collects racing, or a clock stepping backwards, can produce one. Bounds are
+  inclusive on purpose: with `'[)'` a run of one observation is an EMPTY range, and
+  an empty range overlaps nothing, so most rows on a busy cluster would go
+  unprotected. `btree_gist` is core contrib, so this adds nothing a deployment must
+  install.
+
+### 11.3 Retention is enforced on read, not by deletion
+
+Two questions that want different answers: how long rows are **kept**, and how
+much of them a plan may **see**.
+
+Deletion runs a single cutoff for the whole deployment — `maxRetentionDays()`, the
+longest window any plan could claim, capped by the `RETENTION_DAYS` ceiling. One
+contiguous range, swept in bulk. Visibility is the per-plan window, applied at
+every read through `historyWindow(db, clusterId)` (`jobs/plan.ts`).
+
+The filter is on `last_seen_at`, never `captured_at`: a run that began before the
+cutoff and is still being extended is the *current* state of a live index, and
+excluding it would hide the present because the past is out of view — the same
+mistake that once had retention deleting live rows.
+
+Three consequences, all wanted:
+
+- **An upgrade returns the customer's history immediately.** Previously a FREE org
+  moving to PRO gained nothing until ninety more days had passed, because the rows
+  it was newly entitled to were already gone.
+- **Pruning is a bulk sweep** over a time range rather than rows scattered by
+  tenant — the shape any partitioned or compressed store wants, and cheaper on a
+  plain heap too.
+- **It costs little**, because of run-length storage: an idle index is one row
+  whether it is retained for ninety days or a year.
+
+Two things it deliberately does *not* do. The window is applied to the **engine's**
+reads as well as the dashboard's — history depth is the entitlement, so
+retained-but-invisible has to be invisible to `classify.ts` too, or the plan is
+advertised rather than enforced. And settled **recommendations** still age out on
+their own plan's clock: a counter reading is a fact that costs nothing to withhold,
+whereas "we kept last year's decisions about your cluster and merely stopped
+showing them to you" is a promise nobody asked for — and that table does not grow
+per collect, so there is no bulk-sweep argument for it either.
+
+Reads that only ever want the newest row — the collector's own run lookup, the
+five-minute probe, the collection footprint, cluster freshness — skip the window:
+the newest row is inside every window by definition, and no plan is entitled to
+less than what is true now.
 
 Every reader was reworked to treat a row as a span rather than an instant —
 `getCollections` (now `last_seen_at = max(last_seen_at)`, since the newest collect
