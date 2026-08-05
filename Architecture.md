@@ -167,6 +167,9 @@ it is **per-member**. Consequences the engine must handle:
 
 - **Snapshot over time.** Periodically snapshot `$indexStats` into Postgres and
   compute rolling-window usage from the deltas. A single reading is meaningless.
+  A stored row is an *interval* rather than an instant (§11.2): the counter held
+  this value from `capturedAt` to `lastSeenAt`, so the deltas are taken across the
+  gaps between rows, never inside one.
 - **Detect restarts.** *Implemented* (`countersRestartedDuring`): every snapshot
   persists each member's `accesses.since` — the moment that member's counter
   started — so classification can see a reset rather than infer one. A window is
@@ -246,6 +249,11 @@ snapshot taken inside it, and a mongod restart permanently loses the usage since
 the last snapshot. The blast radius is exactly one interval and shrinks linearly
 with the cadence. What is left is a cost question — how much collection load buys
 how much of that reduction — and it is deliberately not settled here.
+
+It is a smaller cost question than it was. Storage no longer scales with the
+cadence at all (§11.2): an idle index costs one row whether we look every six
+hours or every five minutes, so what a shorter cadence buys has to be weighed
+against collection load alone rather than against a multiplied storage bill.
 
 ### 6.4 Redundancy / merge rules
 
@@ -365,8 +373,11 @@ wrong, because the counters it compares are **cumulative since mongod started**.
   happens, which is correct.
 - **Usage history with a hole.** Snapshots stop and resume. `classifyUsage`
   cannot tell a busy index from a dead one across a gap, so
-  `usageHistoryIsTrustworthy` (≥ 3 snapshots, no gap beyond `maxGapHours`,
-  newest within it) gates every usage-based finding. Structural findings
+  `usageHistoryIsTrustworthy` (≥ 3 *collects*, no gap beyond `maxGapHours`,
+  newest confirmation within it) gates every usage-based finding. Collects rather
+  than rows, and the gap is measured from one run's `lastSeenAt` to the next
+  run's `capturedAt` — see §11.2, which is also why a quiet run is not itself
+  read as a hole. Structural findings
   (redundancy, unique-prefix) are unaffected. This also stops a brand-new
   cluster from proposing a drop for every index on its first collect.
 - **Noise.** A cluster that stays unreachable fails collect every 6h forever;
@@ -654,8 +665,71 @@ all queries are org-filtered. An immutable audit log records every state transit
 - **clusters** — connection mode, encrypted creds/agent token (`Sealed`),
   `demoMode` (default `true`).
 - **agents** — registration, last-seen, version (phase 2).
-- **index_snapshots** — time series: cluster / db / collection / index, spec,
-  options, size, per-member ops, member uptime, `capturedAt`.
+- **cluster_indexes** — the dimension half of the snapshot series: cluster / db /
+  collection / index, and the `spec` it was seen in. One row per distinct *shape*,
+  keyed by a generated `spec_digest` (`md5(spec::text)`, which Postgres can compute
+  because jsonb stores its keys sorted), so a rebuilt index gains a row instead of
+  overwriting one and older snapshots stay joined to the shape they were taken
+  under.
+- **index_snapshots** — time series, and only the measurement: `index_id`, size,
+  per-member ops, `hinted`, and the run bounds `capturedAt` / `lastSeenAt` /
+  `observations`. See §11.2.
+
+### 11.2 Storage is a function of change, not of cadence
+
+Two things used to make this table grow with the collect *cadence* rather than
+with the cluster, and both were measured on the dev database before being fixed:
+`spec` was ~240 bytes a row against the ~99-byte counter it accompanied, and
+211 distinct `(index, spec)` pairs sat across 403 rows for 204 distinct indexes —
+a per-index constant, rewritten 1,460 times a year per index at 6h. Separately,
+an idle index's counters are byte-identical collect after collect, so most rows
+were a fresh timestamp attached to an unchanged number.
+
+**The dimension.** Everything about an index that does not change between collects
+moved to `cluster_indexes`. Every read of the series costs one join; nothing else
+changed semantically.
+
+**The run.** A snapshot row now covers the closed interval
+`[capturedAt, lastSeenAt]`, confirmed `observations` times. A collect whose
+counter fingerprint matches the newest row extends its end; anything else inserts.
+`size_bytes` is deliberately *not* part of the fingerprint — an unused index on a
+write-heavy collection grows on every insert, so keying runs on size would collapse
+nothing in exactly the case worth collapsing — so it rides along at its newest
+value, which is all any reader wants. `hinted` is sticky (OR-ed on extend), because
+one sighting of a `hint()` anywhere in the retained history is what protects the
+index and the next quiet collect must not erase it.
+
+Simulated over a year at the 6h cadence for a realistic mix (80% idle indexes):
+113 MB → 79 MB with the dimension alone (30%), → 16 MB with runs as well (86%).
+An index nobody touches costs one row rather than 1,460, which is the property
+that makes shortening the cadence a load question and not a storage bill.
+
+**Why omission was not an option.** `maxGapHours` and the usage trust gate read a
+hole in the series as *"we stopped watching, so absence of usage proves nothing"* —
+so simply not writing when nothing changed would have made an idle index
+indistinguishable from a cluster we lost. A run is the positive form of the same
+statement: *we looked at `lastSeenAt`, and it was still this*. Two invariants keep
+that honest:
+
+- **A run never spans a hole longer than `MAX_GAP_HOURS`** (`analysis/classify.ts`,
+  shared with the writer in `jobs/runs.ts`). The trust gate only inspects the gaps
+  *between* runs, so a run allowed to swallow a fortnight of silence would present
+  an unbroken series. Past that tolerance an identical reading is a coincidence,
+  not a continuation, and it gets its own row.
+- **`last_seen_at` has no column default.** `defaultNow()` reads as the obvious
+  choice and is a trap: a caller that sets only `capturedAt` writes a row claiming
+  a months-old reading was confirmed this instant, in the one field the gate
+  consults. No default makes every insert say what it means.
+
+Every reader was reworked to treat a row as a span rather than an instant —
+`getCollections` (now `last_seen_at = max(last_seen_at)`, since the newest collect
+extended or inserted every index it saw), the trust gate and `classifyUsage`,
+`activeHours`, `inferChangeWindow` (which takes one series *per namespace* now,
+because run ends no longer line up across collections), `dynamicObserveDays`,
+`summarizeLatency`, cluster freshness, and retention (which prunes by when a run
+*ended* — pruning on its start would delete the row an idle index is still living
+in). Every threshold phrased as a count of samples reads `observations`, not the
+row count.
 - **recommendations** — type, target, rationale, safety class, usage class,
   estimated savings, state.
 - **actions** — audit: what / when / who-or-policy, before/after, rollback token,
