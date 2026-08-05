@@ -1464,6 +1464,12 @@ over it.
     rewriting registry code forks it, and the next `shadcn add` puts it back. The
     script verifies its own cases on every run, because the way a lint script
     actually fails is by matching nothing and passing forever.
+- **No raw control characters in source.** A literal NUL byte used as a map-key
+  separator (`` `${a}\0${b}` `` written as the byte rather than `\u0000`) makes git
+  classify the file as **binary**: no line diff in a pull request, no useful
+  blame, and a reviewer sees `Bin 4175 -> 6050 bytes`. Two files had one and
+  nobody noticed, because the code works perfectly — it is only the tooling that
+  goes quiet. `git ls-files -z | xargs -0 grep -laP '\x00'` finds them.
 - **graphify** — once the monorepo exists, build the knowledge graph and treat
   architecture / flow / dependency questions as graph queries first. Re-run when a
   large change may have made the graph stale.
