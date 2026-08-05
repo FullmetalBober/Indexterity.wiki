@@ -70,6 +70,7 @@ Do **not** compete on auto-create on Atlas. Compete on safe cleanup everywhere.
 | API contracts | **oRPC** (`@orpc/contract` + `@orpc/nest` + OpenAPILink client) | typed contracts shared api ↔ web ↔ agent, zod 4 |
 | Data fetching (web) | **TanStack Query** (+ `@tanstack/react-router-ssr-query`) | every read and every write; the ssr-query package carries the cache across SSR (§14.2) |
 | Forms (web) | **TanStack Form** + shadcn `Field` | every form, validated against the api's own zod input schemas (§14.6) |
+| Tables (web) | **TanStack Table v9** + shadcn `Table` | sorting and filtering for the three dashboard tables (§14.7) |
 | Job queue | **graphile-worker** | Postgres-backed jobs (no Redis) |
 | Crypto | **@noble/ciphers** | envelope encryption for secrets |
 | Metrics | **OpenTelemetry** (`@opentelemetry/sdk-metrics` + Prometheus exporter, wired once in `packages/metrics`) | api, worker and web each scraped on their own port (§15.1); alerts ship with the chart (§15.2) |
@@ -674,7 +675,7 @@ Redis + BullMQ only if scale demands it.
 
 ---
 
-## 14. Web / dashboard (TanStack Start + Query + Form + shadcn)
+## 14. Web / dashboard (TanStack Start + Query + Form + Table + shadcn)
 
 ### 14.1 Routes
 
@@ -806,7 +807,7 @@ hands them over.
 The UI is built from **shadcn/ui** components (`components.json`, new-york,
 generated with the CLI into `src/components/ui`). Anything interactive comes
 from there rather than raw elements: Button, Input, Label, Field, Card, Select,
-Checkbox, Separator, Alert, AlertDialog, Tooltip, Badge, Table, plus **sonner**
+Checkbox, Separator, Alert, AlertDialog, Tooltip, Badge, Table, Empty, plus **sonner**
 for toasts. `~` is aliased to `src` in both tsconfig and Vite so future
 `shadcn add` output drops in unmodified.
 
@@ -1024,6 +1025,68 @@ whatever is wrong. The one rule the api cannot own is the reset page's
 "repeat it" — the api is only ever sent a single password — so it is a field
 validator with `onChangeListenTo: ["password"]`, which re-checks the match when
 the *first* box changes and clears a mismatch the reader has already fixed.
+
+### 14.7 Tables
+
+**TanStack Table for the logic, the same shadcn primitives for the markup.** The
+three tables on the dashboard — recommendations, per-collection footprint, and the
+audit trail — were `<table>` markup with the rows mapped inline. No sorting, no
+filtering, a header row that had to be kept in step with the body's by hand, and a
+379-line route that was mostly cells. A cluster with fifty recommendations arrived
+in whatever order the api returned them, which is the one order nobody wants.
+
+Headless means this is not a visual rewrite: the same `Table` / `TableRow` /
+`TableCell` come out the other side. What changes is that a column is one object
+saying how to read the value, how to draw it and how to sort it, instead of a
+header cell in one place and a body cell in another.
+
+```
+components/data-table.tsx        the feature set, the column helper, the component
+components/app/recommendations-table.tsx   column defs + the per-state action
+components/app/collections-table.tsx       column defs + the two-read row merge
+components/app/activity-table.tsx          column defs
+```
+
+#### v9, not the v8 shadcn documents
+
+9.0.0 is the `latest` tag and the repo's standing rule is latest stable (§2.6),
+but the deciding argument is v9's **opt-in feature registry**: what a table can do
+is settled statically, in one `tableFeatures({ ... })` outside any component, so
+the grouping, pagination and row selection none of these three use are not in the
+bundle. Registering a feature to call its getter is paying for it twice, which is
+why rows are walked with `getAllCells()` rather than `getVisibleCells()` — the
+latter belongs to `columnVisibilityFeature`, and nothing here hides a column.
+
+The costs are real and worth writing down. The integration had to be written from
+the type definitions rather than from any published example — shadcn's data-table
+page and this repo's vendored `tanstack-table` skill both document v8. And v9
+types a column against its feature set, so the column helper cannot be created
+without naming that set (`dashboardColumns<TData>()` exists to stop every table
+repeating it), and a heterogeneous column list needs `helper.columns([...])`,
+which threads each column's own value type out through a variadic tuple. A plain
+array widens them all and stops typechecking — the alternative being
+`ColumnDef<TData, any>[]`, which the repo forbids.
+
+#### What the conversion decided rather than inherited
+
+- **A default sort per table, chosen from what the table is for.**
+  Recommendations by score descending (the engine's confidence is the reason to
+  look), collections by index footprint descending (the table answers "where is
+  the space going"), the trail newest-first. And the toggle **cannot cycle back to
+  unsorted**: that state is the api's arbitrary order, and no reader asks for it
+  on purpose.
+- **A missing number is not zero.** An unmeasured collection sorts as `-1`, so it
+  does not rank beside a genuinely idle one — "not collected" and "zero bytes" are
+  different facts and a ranking that merges them is lying.
+- **Empty is two different facts.** Nothing collected yet gets a shadcn `Empty`
+  saying what will appear and when; a filter that excluded everything gets a row
+  saying so, quoting what was typed. The old markup drew a bare header over both.
+- **Filtering is global per table, not per column.** One input rather than eight,
+  and it matches the questions actually asked: "what happened to this index",
+  "which of these failed", "where did that collection go".
+
+Sorting is announced with `aria-sort` on the header cell, so the state reaches a
+screen reader rather than living only in an arrow icon.
 
 ---
 
