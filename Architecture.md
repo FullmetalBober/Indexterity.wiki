@@ -1403,6 +1403,22 @@ over it.
     hydration render identical markup.
   - Builds emit no warnings; a framework asking for a config value (nitro's
     `compatibilityDate`) gets one.
+  - **A warning only a human can see is not a rule.** The canonical-Tailwind-class
+    warning — `w-[220px]` is `w-55`, since the v4 spacing scale is 0.25rem — came
+    from the editor's Tailwind integration and nothing else: Biome has no rule for
+    it (`useSortedClasses` is about class *order*), and Tailwind v4 ships no lint
+    binary. So it was observable while typing and unenforceable in CI, which is a
+    standard that decays. `scripts/lint-tailwind.mjs` runs inside `npm run lint`
+    and fails the build on an arbitrary value that has a canonical utility. It is
+    deliberately narrow — the spacing scale, pixel widths, and the fraction
+    percentages, where a value maps to one utility and only one. It says nothing
+    about colours or the named scales (`rounded-sm`, `text-lg`), because being sure
+    there would need Tailwind's resolved theme and a check that guesses is worse
+    than none: the first false positive teaches people to skip it. Vendored
+    `components/ui` is exempt, which is #9's decision rather than a new one —
+    rewriting registry code forks it, and the next `shadcn add` puts it back. The
+    script verifies its own cases on every run, because the way a lint script
+    actually fails is by matching nothing and passing forever.
 - **graphify** — once the monorepo exists, build the knowledge graph and treat
   architecture / flow / dependency questions as graph queries first. Re-run when a
   large change may have made the graph stale.
