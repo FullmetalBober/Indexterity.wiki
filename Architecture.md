@@ -784,6 +784,16 @@ All of these are load-bearing:
   call the *browser* could make before loading `/app` and expects the dashboard
   to draw — the SSR render is unaffected, because the web server dials the api
   off its own request rather than the page's.
+- **That test cannot tell server output from a client re-render**, and there is a
+  second one that can. It runs with JavaScript on, so a dashboard drawn from the
+  hydrated cache after hydration looks exactly like one that arrived drawn. The
+  TanStack DB spike (#42) reverted the whole `/app` shell to client rendering —
+  server HTML halved, `Sign out` and every heading gone from it — and that test
+  stayed green the entire time. So a second e2e test reads the raw `/app`
+  response, which is the only place the distinction exists, and asserts three
+  markers spread across the layout, the route and a section below the tables. A
+  recoverable SSR error takes out the shell rather than one panel, so any one of
+  them going missing is the signal.
 - **`ensureQueryData` does not refetch stale data.** It resolves with cached
   data whenever there *is* any, stale or not, and fetches only when the entry is
   absent. So re-running a loader is not a refresh: `router.invalidate()` on the
