@@ -741,6 +741,24 @@ Three consequences a reader will notice.
   invitation id is not a secret now; accepting requires being signed in as the
   invited address, so the api lists your own invitations to you (`GET
   /api/invites`) instead of asking you to paste one.
+- **Deciding who is asking costs one round trip, usually zero.** `requireSession`
+  resolves `auth.api.getSession` once per request and memoizes it on the request
+  object — several endpoints ask twice (the handler for the org, `guardDial` for
+  the user id), and each ask used to be its own query (#77). Under that,
+  `session.cookieCache` carries the session in a five-minute HMAC-signed cookie,
+  so the common request decides authn without postgres at all. A session change
+  invalidates the cookie in the same response: set-active re-signs it, and every
+  other organization mutation expires it — the plugin stops at the session row
+  on create, delete and accept-invitation (measured, not assumed: an accepted
+  invitee stayed scoped to their old org until the cookie aged out), so an
+  `hooks.after` in `auth.config.ts` expires the cache wherever the response is
+  not already carrying a re-signed one. Ordinary api responses re-arm it (the
+  `onSend` hook in `main.ts` forwards what better-auth set while resolving) —
+  and membership and role are still read from `members` every request, so
+  removal and role changes bite immediately. The trade is revocation: a session
+  torn down behind the browser's back keeps answering for up to the cache
+  window. Sign-out is not that case — it clears both cookies in the same
+  response — and nothing the product does today revokes a session any other way.
 
 **Deleting an org is the one verb that reaches past our own tables.** Cascades
 take the clusters, snapshots, recommendations, ROI, policies and cooldowns, and
