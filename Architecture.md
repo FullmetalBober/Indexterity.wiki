@@ -727,6 +727,9 @@ Three consequences a reader will notice.
   that shell again if it turned out to be empty. A fresh account now belongs to
   nothing and lands on a create-org screen; `getOrg` answers `null` for it and
   `listClusters` answers `[]`, because a create screen is not an error page.
+  Making the *next* one is on `/app/org`, beside the plan and the allowance it
+  has left — the create screen only appears to somebody who belongs to nowhere,
+  so on its own it offers one org to a plan that permits five.
 - **The switcher is per session.** `session.active_organization_id` replaced
   `members.is_active`, so two browsers can sit in two different orgs. An id
   naming an org the caller has since been removed from is ignored rather than
