@@ -720,6 +720,24 @@ that honest:
   choice and is a trap: a caller that sets only `capturedAt` writes a row claiming
   a months-old reading was confirmed this instant, in the one field the gate
   consults. No default makes every insert say what it means.
+- **A run carries the widest gap inside its own span** (`max_gap_ms`, maintained on
+  extend as `greatest(previous, now - last_seen_at)`), and the gate checks it
+  alongside the holes *between* runs. Without it, "no hole inside a run" rested
+  entirely on the collector's `MAX_GAP_HOURS` ceiling — one half of a safety
+  invariant living in a different module from the half that depends on it, with
+  nothing in the data to confirm it. `bigint`, because `int4` tops out near 24 days
+  of milliseconds and a check that overflows exactly when the thing it guards
+  against happens is not a check. Absent or zero reads as "nothing to declare", so
+  rows written before the column are trusted exactly as they were, and a writer bug
+  that produced a negative fails open here rather than refusing every finding on the
+  cluster — the between-runs check still stands either way.
+- **The spec digest is sha256, not md5.** Not secrecy: a collision silently *merges*
+  two different index shapes into one dimension row, and every snapshot of one would
+  then be reported under the other's spec. Note for anyone regenerating that
+  migration — `cluster_indexes_identity` is UNIQUE over the digest, so dropping the
+  column takes the index with it, and re-adding the column does not bring it back.
+  The generated migration omitted the `CREATE UNIQUE INDEX`; applying it as-issued
+  would have quietly removed the uniqueness the dimension upsert depends on.
 - **Runs cannot overlap, and the database holds that.** A generated
   `span tstzrange(captured_at, last_seen_at, '[]')` plus
   `EXCLUDE USING gist (index_id WITH =, span WITH &&)`. Every reader finds holes by
