@@ -235,25 +235,68 @@ in it, not throughout.
 
 #### Cadence
 
-`collect` runs every 6h, and a newly connected cluster is collected
+`collect` runs **hourly**, and a newly connected cluster is collected
 **immediately** — queued from `storeCluster`, best-effort, so a failed enqueue
 cannot turn a connect that already committed into an error the reader can do
-nothing about. Waiting up to six hours to see anything after connecting was the
-part of "6h is too long" worth fixing, and one job on connect fixes it without
-changing steady-state load.
+nothing about. The cold start was always a separate problem from the cadence and
+it has a separate fix; one job on connect settles it without touching steady-state
+load.
 
-Shortening the steady-state cadence is now *safe* — none of the thresholds move
-with it — and the argument for it is correctness rather than freshness:
-`$indexStats` counters are cumulative, so the only record of a window is a
-snapshot taken inside it, and a mongod restart permanently loses the usage since
-the last snapshot. The blast radius is exactly one interval and shrinks linearly
-with the cadence. What is left is a cost question — how much collection load buys
-how much of that reduction — and it is deliberately not settled here.
+**Storage does not stop scaling with the cadence — only half of it does.** An
+earlier version of this page claimed otherwise, and measurement on real data says
+no:
 
-It is a smaller cost question than it was. Storage no longer scales with the
-cadence at all (§11.2): an idle index costs one row whether we look every six
-hours or every five minutes, so what a shorter cadence buys has to be weighed
-against collection load alone rather than against a multiplied storage bill.
+| table | rows written | looks | collapsed |
+|---|---|---|---|
+| `index_snapshots` | 4,833 | 20,373 | **76%** |
+| `latency_samples` | 1,589 | 1,589 | **0%** |
+
+`latency_samples` has `max(observations) = 1` — not one run has ever been
+extended, across all 101 namespaces with more than one look. `$collStats` totals
+move on any operation, so a live collection differs at every look and there is
+nothing to run-length. That table therefore grows in step with the cadence, at a
+measured 717 bytes per row including indexes, while index history grows at roughly
+a quarter of the rate. It is the table that sets the ceiling, and it is the one
+behind the still-unbounded `getLatencySeries` (#64).
+
+**Load is not the constraint.** A collect takes 0.66–0.76s against ~100
+collections. `collectSnapshots` walks databases and collections serially with five
+commands in flight per collection, so against a remote cluster the cost is about
+one round trip per collection — roughly four minutes at 5,000 collections and 50ms
+RTT. Hourly leaves ample headroom.
+
+So the cadence is bounded from below by what a reader can see — four points a day
+is not a trend — and from above by that one table. Going shorter than hourly waits
+on `getLatencySeries` becoming bounded and old latency history being rolled up, not
+on load.
+
+**A task cannot overlap itself.** Each dispatch carries `queueName:
+<task>:<clusterId>` as well as its job key. The key alone was not enough:
+graphile-worker's `add_job` clears the key of an already-*locked* job and inserts a
+new one — its own migration says "in the case of locked existing job create a new
+job instead as it must have already started executing" — so dedup covers a job
+still waiting and does nothing about one still running. Two collects racing on one
+cluster would double-count `observations`, the number the trust gate reads as how
+many times we looked, and could write two runs whose spans overlap, which the
+exclusion constraint then rejects mid-collect. The queue is keyed per task as well
+as per cluster so the five-minute probe never waits behind a collect walking ten
+thousand collections.
+
+**The change-window floor moved to hours with it.** `inferChangeWindow` required
+three *intervals* of evidence per bucket, which meant three days only while a
+collect happened every 6h and each six-hour bucket therefore saw one interval a
+day. At an hourly cadence the same 3 would have been satisfied in twelve hours —
+the engine choosing a change window off half a day of traffic and applying elective
+index changes at what it wrongly believed was the quiet hour. It now requires
+`3 × BUCKET_HOURS` watched hours, read off `slot.hours`, which counts wall-clock
+time rather than samples and so means the same thing at any cadence. At 6h it is
+arithmetically the previous threshold, so nothing about the old behaviour changed.
+This is the same class of bug #66 fixed in `classify.ts`, and it survived that pass.
+
+`BUCKET_HOURS` stays at 6 even though the evidence would now support finer slots.
+How wide a change window should be is a question about how long a change takes and
+how much disruption an owner accepts, not about how often we sample; narrowing it is
+a product decision with its own blast radius rather than a side effect of this one.
 
 ### 6.4 Redundancy / merge rules
 
