@@ -62,7 +62,7 @@ Do **not** compete on auto-create on Atlas. Compete on safe cleanup everywhere.
 | API (control plane) | **NestJS + Fastify** | orchestration, tenancy, apply engine |
 | Engine adapters | **ports + registry** (`src/engine`, §9) | MongoDB shipped; PostgreSQL/MSSQL planned |
 | Web (dashboard) | **TanStack Start** + **shadcn/ui** | dashboard UI |
-| Auth | **better-auth** | GitHub OAuth + email/password |
+| Auth | **better-auth** | GitHub OAuth + email/password, and the `organization` plugin for tenancy (§9.3) |
 | ORM / migrations | **Drizzle** | Postgres schema + migrations |
 | App database | **PostgreSQL** | control-plane state (not the managed DBs) |
 | Monorepo | **Turbo** | build/task orchestration |
@@ -136,7 +136,7 @@ packages/
   mongo/        driver wrapper: collect $indexStats, execute create/drop/hide
   db/           Drizzle schema + migrations (Postgres) + secret sealing
   contracts/    oRPC contracts + zod 4 schemas (shared types api ↔ web ↔ agent)
-  auth/         better-auth config (GitHub + email/password)
+  auth/         better-auth config (GitHub + email/password + organizations)
   config/       shared tsconfig + Biome config
   metrics/      OpenTelemetry provider + scrape endpoint (§15.1); instruments stay in the apps
 ```
@@ -595,8 +595,8 @@ default) gates account creation for both password and OAuth sign-ups via
 better-auth's `user.create.before` hook: the first account bootstraps the
 install, everyone after needs a pending invite for their address. `open` and
 `closed` are the deliberate alternatives. This gates the *account* only —
-joining an org still requires the invite token, so knowing an invited address
-buys nothing.
+joining an org still requires being signed in **as** the invited address, so
+knowing one buys nothing.
 
 Both are backed by a per-user budget (10 dials/minute, `errors/dial-budget.ts`)
 that is consumed *before* the address check, so aiming at blocked addresses
@@ -696,15 +696,69 @@ stored connection string is unrecoverable and the cluster must be reconnected.
 Organizations → members → connected clusters. Every row is scoped by `orgId`;
 all queries are org-filtered. An immutable audit log records every state transition.
 
+**The organizations are better-auth's** (`auth/organization.ts`). The plugin's
+`organization` / `member` / `invitation` models are mapped onto the three tables
+tenancy already had, keeping their names and columns, so creating, renaming and
+deleting an org, inviting, accepting, changing a role, removing a member,
+leaving and switching are its endpoints under `/api/auth/organization/*` rather
+than nine hand-written oRPC routes. Two reads stayed on the api because the
+plugin has no opinion about them: `GET /api/org` (the plan and how much of it is
+spent) and `GET /api/orgs` (the caller's role per org, which `organization.list`
+does not return).
+
+**The keys stayed `uuid`.** The plugin is handed a `crypto.randomUUID()` id
+generator instead of its own, because three tables carry a cascading `org_id`
+and the contracts type it `z.uuid()`. Retyping that key is a migration on a
+table that will hold live billing rows; a config block is not.
+
+**Entitlements did not move.** A connected database is not a plugin concept.
+`billing/plans.ts` stays the only thing that decides what a plan allows, the
+plan columns are declared to the plugin as `additionalFields` with
+`input: false` (readable through it, settable by nobody through it), and every
+limit is enforced in the plugin's own hooks against the same counters
+`TenancyService` uses. `membershipLimit` is set to Infinity on purpose: it counts
+members, ours counts members **plus outstanding invites**, and two limits with
+one name is worse than one.
+
+Three consequences a reader will notice.
+
+- **An org is made on purpose.** `resolveMembership` used to insert one called
+  "My Org" behind the first authenticated request, and `acceptOrgInvite` deleted
+  that shell again if it turned out to be empty. A fresh account now belongs to
+  nothing and lands on a create-org screen; `getOrg` answers `null` for it and
+  `listClusters` answers `[]`, because a create screen is not an error page.
+- **The switcher is per session.** `session.active_organization_id` replaced
+  `members.is_active`, so two browsers can sit in two different orgs. An id
+  naming an org the caller has since been removed from is ignored rather than
+  obeyed, and falls through to their oldest membership.
+- **An invitation is addressed, not bearer.** The credential was a one-time
+  token mailed out and pasted back — anyone holding the string could join. The
+  invitation id is not a secret now; accepting requires being signed in as the
+  invited address, so the api lists your own invitations to you (`GET
+  /api/invites`) instead of asking you to paste one.
+
+**Deleting an org is the one verb that reaches past our own tables.** Cascades
+take the clusters, snapshots, recommendations, ROI, policies and cooldowns, and
+touch nothing on the customer's servers — where an index we hid stays hidden and
+a least-privilege user we created stays created. So `beforeDeleteOrganization`
+runs the same restoration a disconnect does (every observe-window index
+un-hidden first), and the confirmation dialog makes the owner type the org's
+name and names each provisioned user with the command to drop it. Dropping those
+needs admin credentials we deliberately never kept, and after the row is gone
+there is nothing left to name them from.
+
 ---
 
 ## 11. Data model (PostgreSQL / Drizzle)
 
 - **better-auth tables** (users, sessions, accounts) — via the better-auth Drizzle
   adapter.
-- **organizations**, **members** — multi-tenant; everything scoped by `orgId`.
-  `members.is_active` is the org switcher's selection (at most one per user;
-  unset falls back to the oldest membership).
+- **organizations**, **members**, **invites** — multi-tenant; everything scoped
+  by `orgId`, and all three are better-auth's organization plugin's models under
+  our own names (§9.3). `organizations` carries a unique `slug` (required by the
+  plugin; nothing routes by it) alongside the plan columns. The org switcher's
+  selection lives on `session.active_organization_id`, not on the membership —
+  it is per session, and unset falls back to the oldest membership.
 - **clusters** — connection mode, encrypted creds/agent token (`Sealed`),
   `demoMode` (default `true`).
 - **agents** — registration, last-seen, version (phase 2).
@@ -869,7 +923,10 @@ its own, which is the same equality-ordering rule the engine applies to
 everyone else's indexes.
 
 The integration suite now **fails on any foreign key without a leading index**.
-The nine are fixed; the point is that a tenth cannot be added quietly.
+The nine are fixed; the point is that a tenth cannot be added quietly — and it
+caught the tenth: `session.active_organization_id`, added with the organization
+plugin, whose `ON DELETE SET NULL` would have scanned every session row for
+every org deleted.
 
 ---
 
@@ -916,13 +973,13 @@ state, the cluster bar, the org switcher, sign out, and the nav.
 
 | route | renders | loader |
 |---|---|---|
-| `/app` (layout) | shell + `<Outlet/>` | `clusters` + `org` + `orgs` |
+| `/app` (layout) | shell + `<Outlet/>`, or the create-org screen when the reader belongs to no org | `clusters` + `org` + `orgs` + `my-invites` |
 | `/app` (index) | ROI, recommendations, latency charts, per-collection footprint, policy | the seven per-cluster keys |
-| `/app/org` | members, roles, invites, plan | none — reads `org`, and only `org` |
+| `/app/org` | members, roles, invites, plan, delete | none — reads `org` and `my-invites` |
 
 It was one 452-line route that fetched ten things for every navigation, so
 opening the team page pulled a latency series it never drew. Splitting it is
-what makes `/app/org` cost three calls instead of ten.
+what makes `/app/org` cost four calls instead of ten.
 
 Which cluster is on screen is **URL state**, not loader state. `/app` has no
 `loaderDeps`, so selecting another cluster does not refetch the org or the
@@ -932,13 +989,14 @@ means the first.
 ### 14.2 Server state
 
 **TanStack Query owns every read and every write, and there is one key per api
-call.** Ten endpoints, ten keys:
+call.** Eleven endpoints, eleven keys:
 
 | key | endpoint | invalidated by |
 |---|---|---|
 | `clusters` | `listClusters` | any cluster write |
 | `org` | `getOrg` | member/role/invite changes, a rename, **and creating or deleting a cluster** |
 | `orgs` | `listOrgs` | a rename |
+| `my-invites` | `listMyInvites` | accepting or declining one |
 | `recommendations` | `listRecommendations` | approve, undo, un-hide |
 | `roi` | `getRoi` | approve, undo, un-hide |
 | `activity` | `listActions` | approve, undo, un-hide |
@@ -948,6 +1006,16 @@ call.** Ten endpoints, ten keys:
 | `policy` | `getPolicy` | saving the policy form |
 
 `router.invalidate()` appears nowhere in `apps/web/src`.
+
+The org **mutations** are not in that table because they are not api calls:
+create, rename, delete, invite, cancel, accept, reject, role, remove, leave and
+switch all go to better-auth's organization plugin through `authClient`
+(§9.3). The hooks in `queries/mutations/org.ts` still own the invalidation, and
+still choose between the three blast radii — one key for something inside the
+org, `org` + `orgs` for a rename, and the whole cache for anything that changes
+*which* org answers. What they gained is an `unwrap`: better-auth resolves to
+`{ data, error }` rather than throwing, and a promise that never rejects has no
+`onError`.
 
 #### Why not group them by what changes them
 
@@ -979,7 +1047,7 @@ whole route instead of the one panel it belongs to.
 
 **`authed` / `apiDown` became a derivation.** It was the one thing the composite
 query was genuinely computing, and no endpoint answers it — it is an inference
-from how the reads failed. `useShell()` now derives it over the three org-level
+from how the reads failed. `useShell()` now derives it over the four org-level
 queries: a 401 on any of them means signed out and outranks a transport failure,
 anything else means the api could not be asked. Both are answers the layout knows
 how to draw, and there is a test per branch because the logic left a `try/catch`.
