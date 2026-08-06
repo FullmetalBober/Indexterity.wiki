@@ -69,6 +69,7 @@ Do **not** compete on auto-create on Atlas. Compete on safe cleanup everywhere.
 | Lint/format | **Biome** | one tool, strict |
 | API contracts | **oRPC** (`@orpc/contract` + `@orpc/nest` + OpenAPILink client) | typed contracts shared api ↔ web ↔ agent, zod 4 |
 | Data fetching (web) | **TanStack Query** (+ `@tanstack/react-router-ssr-query`) | every read and every write; the ssr-query package carries the cache across SSR (§14.2) |
+| Live updates (web) | **SSE** — an oRPC `eventIterator` route, postgres `NOTIFY` between worker and api | a worker pass lands on the dashboard without a reload, as invalidations of the same keys (§14.9) |
 | Forms (web) | **TanStack Form** + shadcn `Field` | every form, validated against the api's own zod input schemas (§14.6) |
 | Tables (web) | **TanStack Table v9** + **TanStack Virtual** + shadcn `Table` | sorting and filtering for all three dashboard tables; the two unbounded ones virtualize (§14.7) |
 | Charts (web) | **TanStack Charts** (pre-1.0, wrapped) | the latency line charts; replaced recharts (§14.8) |
@@ -984,6 +985,14 @@ In agent mode much of *collect* and *execute* runs agent-side on its own timer; 
 control plane orchestrates and stores. graphile-worker can be swapped for
 Redis + BullMQ only if scale demands it.
 
+A pass that lands **announces itself**: every per-cluster task exits through one
+funnel (`runClusterTask`), whose ok path sends `pg_notify('cluster_events', …)`
+— and the three transitions worth reacting to mid-pass (a drop reaching HIDDEN,
+a build graduating, a regression firing) emit at the write itself. The api
+LISTENs and streams them to the dashboard over SSE; §14.9 has the whole path.
+Emissions are best-effort on purpose: a lost nudge costs freshness, a thrown one
+would re-run a landed pass.
+
 ---
 
 ## 14. Web / dashboard (TanStack Start + Query + Form + Table + Charts + shadcn)
@@ -1012,20 +1021,21 @@ means the first.
 ### 14.2 Server state
 
 **TanStack Query owns every read and every write, and there is one key per api
-call.** Eleven endpoints, eleven keys:
+call.** Eleven cached reads, eleven keys (the twelfth call, `listClusterEvents`,
+is the stream that *invalidates* — §14.9 — and caches nothing):
 
 | key | endpoint | invalidated by |
 |---|---|---|
-| `clusters` | `listClusters` | any cluster write |
+| `clusters` | `listClusters` | any cluster write; a landed collect (`lastCollectedAt` is the freshness flag) |
 | `org` | `getOrg` | member/role/invite changes, a rename, **and creating or deleting a cluster** |
 | `orgs` | `listOrgs` | a rename |
 | `my-invites` | `listMyInvites` | accepting or declining one |
-| `recommendations` | `listRecommendations` | approve, undo, un-hide |
-| `roi` | `getRoi` | approve, undo, un-hide |
-| `activity` | `listActions` | approve, undo, un-hide |
-| `latency` | `getLatency` | nothing — the collector moves it |
-| `latency-series` | `getLatencySeries` | nothing |
-| `collections` | `getCollections` | nothing |
+| `recommendations` | `listRecommendations` | approve, undo, un-hide; the worker's events (§14.9) |
+| `roi` | `getRoi` | approve, undo, un-hide; the worker's events |
+| `activity` | `listActions` | approve, undo, un-hide; the worker's events |
+| `latency` | `getLatency` | nothing a user does — a landed collect |
+| `latency-series` | `getLatencySeries` | nothing a user does — a landed collect |
+| `collections` | `getCollections` | nothing a user does — a landed collect |
 | `policy` | `getPolicy` | saving the policy form |
 
 `router.invalidate()` appears nowhere in `apps/web/src`.
@@ -1577,6 +1587,69 @@ Nulls still break a line into a gap rather than reading as zero — `y` accepts
 still the validated one (§14.3's dataviz note), passed as an explicit colour
 domain and range so a series appearing or disappearing between collects cannot
 repaint the ones beside it.
+
+### 14.9 Live updates (SSE)
+
+The dashboard used to change only when the reader reloaded or a mutation
+invalidated a key — a worker pass that produced new recommendations was
+invisible until then. It follows the worker live now, and the whole feature is
+two small mechanisms glued to what already existed:
+
+**One stream per shown cluster.** `listClusterEvents` is a contract procedure
+like any other — `GET /clusters/{id}/events`, output `eventIterator(clusterEvent)`
+— so oRPC speaks SSE for it end to end: the api handler is an async generator,
+`OpenAPILink` hands the browser an async iterator, and the session cookie rides
+the same first-party GET as every other read (D31: no relay). The api checks
+ownership **once, at connect**, then ends every stream after five minutes on
+purpose — the reconnect re-runs the tenancy check, so a revoked member stops
+hearing a cluster on the same clock as the session cookie cache (§10). The
+client treats a clean end as routine and reconnects at the floor delay; only
+failures back off, and a 401/403/404 ends the subscription for good.
+
+**Postgres NOTIFY between the processes.** The worker is a separate deployment,
+so an in-memory emitter would emit into the wrong process and silently reach
+nobody — the exact failure mode the alert cooldown already documents. The
+transport is the one dependency both processes already share (D10): the worker
+runs `pg_notify('cluster_events', …)` right after the state it announces, every
+api replica holds one dedicated `LISTEN` connection (a `pg.Client`, not a pooled
+session — LISTEN binds to the session), and fans out in memory to its own
+subscribers. `RUN_WORKER=true` single-container installs take the same path;
+the NOTIFY just arrives where it was sent.
+
+The events are **signals, not state**: `{ kind, task }`, no rows. The client
+answers one with `queryClient.invalidateQueries` on the keys that pass actually
+moves (`lib/queries/live.ts` — the mapping is a pure function with a test per
+row, same discipline as the mutations' named invalidations). Four kinds:
+
+| kind | sent from | invalidates |
+|---|---|---|
+| `PASS_FINISHED` (`task` names which) | `runClusterTask`'s ok path — the one funnel every per-cluster pass exits through | collect → telemetry + cluster list; classify/suggest → recommendations; apply/finalize → recommendations, activity, roi; probe → nothing (it only queues a suggest) |
+| `DROP_HIDDEN` | the apply loop, the moment a drop reaches HIDDEN | recommendations, activity, roi |
+| `BUILD_GRADUATED` | finalize's post-build watch, on graduation | recommendations, activity, roi |
+| `REGRESSION_FIRED` | both regression branches (observe unhide, post-build rollback) | recommendations, activity, roi |
+
+The transition events land mid-pass so the row moves when it moves; the pass
+event closing the same keys behind them dedupes into the refetch already in
+flight.
+
+What this is **not**: not a second copy of the dashboard's state (the note in
+#12 — reacting to an event is one `invalidateQueries` line), not TanStack DB
+(D34's neighbour decision — a live collection earns its place when the
+dashboard grows client-side joins across live collections, which it has not),
+and not delivery-guaranteed. An emission is a best-effort nudge sent after the
+write it announces; a lost one costs freshness until `staleTime` or the next
+event, never correctness. That is also why the emit helper swallows failures:
+a pass that landed must not retry — and re-run `executor.hide` — because a
+notification could not be sent.
+
+Operational notes, each the residue of a real hazard: oRPC's keepalive frames
+(5s) keep proxies from timing the stream out and give the integration test a
+read that always resolves; the SSE route's `onResponse` duration is **excluded
+from the latency histogram** (a stream's elapsedTime is its lifetime, and five
+healthy minutes would own the p99); and the listener service aborts every open
+stream in `onModuleDestroy` — module-destroy hooks run *before* Fastify's close,
+which waits on active requests, so without it an open dashboard would hold
+SIGTERM until the runtime SIGKILLs.
 
 ---
 
