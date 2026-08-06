@@ -1008,6 +1008,7 @@ state, the cluster bar, the org switcher, sign out, and the nav.
 | `/app` (layout) | shell + `<Outlet/>`, or the create-org screen when the reader belongs to no org | `clusters` + `org` + `orgs` + `my-invites` |
 | `/app` (index) | ROI, recommendations, latency charts, per-collection footprint, policy | the seven per-cluster keys |
 | `/app/org` | members, roles, invites, plan, delete | none — reads `org` and `my-invites` |
+| `/app/account` | the signed-in user: name, password, open sessions | none — reads `me` + `my-sessions` + `my-accounts`, browser-only: they go through better-auth's client, which resolves its URL from the browser's origin |
 
 It was one 452-line route that fetched ten things for every navigation, so
 opening the team page pulled a latency series it never drew. Splitting it is
