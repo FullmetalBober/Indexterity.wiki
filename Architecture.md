@@ -329,6 +329,42 @@ Hard block. These are never eligible for an automated drop, regardless of usage:
 
 Bias: when uncertain, keep.
 
+### 6.6 Which collections earn create-side analysis
+
+The drop side looks at every index it can see. The add side cannot: reading a
+workload and pricing candidate indexes for every namespace on a cluster is work
+that mostly finds nothing, so `jobs/suggest.ts` decides up front which
+collections are worth the pass.
+
+That decision is **cost, not size**. A scan costs documents *times* frequency,
+and a gate on documents alone gets it wrong in both directions — a
+900-document collection scanned five hundred times a second is 450k document
+reads a second and looks small, while a 50,000-row lookup table scanned twice a
+day looks large and costs almost nothing. The measure is documents walked per
+week (`analysis/severity.ts`, `weeklyScanCost`), summed across the collection's
+shapes, from `docsExamined` where the source reports it and from collection
+size times the execution rate where it does not — a collection scan walks the
+whole collection by definition, so the estimate is sound.
+
+| gate | where | what it guards |
+|------|-------|----------------|
+| 100 documents | before the workload read | too small for an index to pay for the write it adds to every insert |
+| 1M documents walked / week | after the workload read | is the scanning actually costing anything |
+| `maxCollectionSizeBytes` | before the workload read | the policy ceiling on **build** cost — a different question, and unchanged by the above |
+
+Two things sit outside the cost gate on purpose. A **blocking in-memory sort**
+walks no extra documents and still fails outright at 100 MB, so it earns
+analysis on its own. And **`$lookup` joins** are recorded before the gate,
+because what an unindexed join costs belongs to the foreign collection, not the
+one issuing it — the foreign side is then priced the same way, its size times
+how often the join runs.
+
+Ordering matters here: the size floor has to run before the workload read so
+the workload can be fetched for every surviving namespace in one call (§9,
+`collectWorkload`), while the cost gate cannot run until the workload is in
+hand. Anything decided in the first pass is therefore limited to what is
+knowable without the queries.
+
 ---
 
 ## 7. Apply pipeline — safety-critical
