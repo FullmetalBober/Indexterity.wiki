@@ -1006,13 +1006,24 @@ state, the cluster bar, the org switcher, sign out, and the nav.
 | route | renders | loader |
 |---|---|---|
 | `/app` (layout) | shell + `<Outlet/>`, or the create-org screen when the reader belongs to no org | `clusters` + `org` + `orgs` + `my-invites` |
-| `/app` (index) | ROI, recommendations, latency charts, per-collection footprint, policy | the seven per-cluster keys |
+| `/app` (index) | ROI, recommendations, latency charts, per-collection footprint, policy, the connect form and its cluster quota | the seven per-cluster keys; the quota reads the `org` the layout already warmed |
 | `/app/org` | members, roles, invites, plan, delete | none — reads `org` and `my-invites` |
 | `/app/account` | the signed-in user: name, password, open sessions | none — reads `me` + `my-sessions` + `my-accounts`, browser-only: they go through better-auth's client, which resolves its URL from the browser's origin |
 
 It was one 452-line route that fetched ten things for every navigation, so
 opening the team page pulled a latency series it never drew. Splitting it is
 what makes `/app/org` cost four calls instead of ten.
+
+**A limit is drawn where it is spent, not where it is described.** Splitting the
+routes moved `1 / 1 clusters` to `/app/org` along with the rest of the plan, and
+the only page that could then warn you about the cluster cap was the one without
+the connect form on it — the e2e test navigated to go and find the number, which
+is a test agreeing with wherever the number lives rather than defending the
+behaviour. The clusters half of the meter is beside `ConnectClusterForm` now and
+the seats half stays beside the invite form; `/app/org` keeps both as a plan
+summary. Nothing is disabled when the count is full: checking a connection string
+stores nothing, the api owns the refusal, and a button greyed out by a stale
+count would be a lie in the other direction.
 
 Which cluster is on screen is **URL state**, not loader state. `/app` has no
 `loaderDeps`, so selecting another cluster does not refetch the org or the
