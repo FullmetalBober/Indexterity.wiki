@@ -183,6 +183,20 @@ it is **per-member**. Consequences the engine must handle:
   different index usage than the primary. Reading only the primary and dropping an
   index a secondary relies on is a classic outage. Sum usage across primary + all
   secondaries before concluding "unused".
+- **`$collStats latencyStats` is per-member too**, and it took a second bug report
+  to act on it. Both are *aggregations*, so the driver routes them by read
+  preference: a customer string carrying `readPreference=secondaryPreferred` or
+  `nearest` — the standard shape for a reporting user, and the shape the
+  per-member fan-out above exists for — sent every latency reading to a secondary.
+  A secondary's `writes.ops` is zero and stays zero however busy the primary is,
+  because replication applies the oplog and the applier is not a client write op.
+  Measured on a 3-member 8.0 set after 2,500 writes: primary `writes.ops` 2500,
+  both secondaries 0. Reads meanwhile looked completely normal, because a
+  secondary really does serve them — so the write chart alone went blank, which is
+  a far quieter failure than both going blank would have been. The fan-out reads
+  every member and sums by host; the base connection asks `primaryPreferred`, so
+  a `mongos` routes to the shard primaries and an election costs a stale write
+  counter rather than the whole collect's reads.
 
 ### 6.3 Usage classification by time series
 
@@ -1702,11 +1716,30 @@ the churn rate as a measured fact rather than a hypothetical. So the rule is tha
 nothing about marks, channels or scales leaves one file:
 
 ```
-components/latency-chart.tsx    LineChart({ title, unit, series }) — unchanged props
+components/latency-chart.tsx    LineChart({ title, unit, series, pending, emptyNote })
 ```
 
-The cluster overview passes the same three props it always did. A breaking release is
-one file to fix, and the callers cannot notice.
+Every one of those is about *what to say*, never about how to draw it — a breaking
+release is one file to fix, and the callers cannot notice.
+
+#### Saying which nothing this is
+
+`pending` and `emptyNote` are the same lesson learned twice. "Not enough samples
+yet" was once shown while the first fetch was still out, so the panel made a claim
+about the cluster before anyone had asked it anything; `pending` split those apart.
+Then the sentence turned out to cover three different facts — the second collect
+has not run, the counter never moved, or a mongod restart made the window
+unmeasurable — and a write chart that had *never been able to see writes* rendered
+identically to one on an idle collection. That is what got the empty write panel
+reported twice against a chart that was working.
+
+So the api ships a `readGap` / `writeGap` per collection alongside the points, read
+off the same conditions the windowed average nulls on, so the two cannot drift.
+`latency-series.ts` folds them into one sentence per chart — a restart outranks a
+quiet counter, which outranks waiting on a second collect — and only for a chart
+with no line on it, since a chart that drew something has already said its piece.
+A cluster with no latency history at all still renders nothing rather than two
+boxes of prose.
 
 #### What the grammar deleted
 
