@@ -183,6 +183,28 @@ it is **per-member**. Consequences the engine must handle:
   different index usage than the primary. Reading only the primary and dropping an
   index a secondary relies on is a classic outage. Sum usage across primary + all
   secondaries before concluding "unused".
+- **"All members" is two arrays in `hello`, not one.** Electable members are
+  listed under `hosts`; a `priority: 0` member is listed under `passives`. The
+  discovery in `mongo/connection.ts` read `hosts` alone for as long as the
+  per-member fan-out has existed, so a priority-0 member was never dialled — and
+  priority 0 is the *standard* configuration for a secondary in another region,
+  set precisely so it cannot win an election across a WAN. Priority governs
+  elections and nothing else, so such a member serves `secondaryPreferred` reads
+  like any other secondary while its counters stayed invisible: the exact outage
+  the bullet above describes, reintroduced one array key later. Measured on a
+  5-member 8.0 set (primary, 2 × priority 1, 1 × priority 0, 1 hidden) —
+  `collectUsage` reported from 3 of 5 before, 4 of 5 after.
+- **Hidden members are knowingly out of reach.** They are in neither array, so
+  finding them needs `replSetGetStatus` or `replSetGetConfig`, cluster privileges
+  `ENGINE_PRIVILEGES` does not ask for and every customer would have to re-grant.
+  Drivers never route reads to a hidden member either, so what is missed is
+  direct-connected traffic — BI tools, backups, delayed members. A privilege
+  decision, deliberately not folded into the fix above.
+- **A member we cannot dial is silently absent** (`members.ts`, the `catch` around
+  `connect`). Down is normal and must not fail a collect, but it means partial
+  coverage currently has no signal — a `rs.conf()` hostname that does not resolve
+  from our network is indistinguishable from a member that does not exist. The
+  dashboard has never named a member either; both are the subject of #100.
 - **`$collStats latencyStats` is per-member too**, and it took a second bug report
   to act on it. Both are *aggregations*, so the driver routes them by read
   preference: a customer string carrying `readPreference=secondaryPreferred` or
