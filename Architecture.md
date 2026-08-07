@@ -702,9 +702,35 @@ whatever its transport.
 Three deliberate edges:
 
 - **`tlsInsecure`, `tlsAllowInvalidCertificates` and `tlsAllowInvalidHostnames`
-  count as plaintext.** TLS whose certificate nobody checks is a connection
-  anyone in the path can be — accepting it would be enforcing the ceremony
-  rather than the property.
+  are the owner's call, per cluster.** TLS whose certificate nobody checks is a
+  connection anyone in the path can be — accepting it silently would be enforcing
+  the ceremony rather than the property. But refusing it outright is wrong too:
+  a private CA and an SSH tunnel are real reasons a real cluster cannot connect
+  without one. So each is refused *unless the matching checkbox was ticked* on
+  the connect form, and the answer is recorded on the cluster row
+  (`clusters.tls_overrides`).
+
+  Three boxes rather than one "insecure" toggle, because they are not the same
+  concession: a private CA fails certificate validation with a perfectly correct
+  hostname, and an SSH tunnel or a rewritten DNS name fails the hostname check
+  with a genuinely valid certificate. One switch would make everyone give up both.
+
+  The checkboxes are authoritative in both directions — ticking one writes the
+  option into the string so nobody hand-edits a connection string to match a box
+  they just ticked, and clearing one removes the option even if it was pasted in,
+  so the form can never show three empty boxes above a string that disables all
+  three.
+
+  Stored on the row rather than inferred from the sealed string, for two reasons.
+  Every dial is then verified against a **decision** rather than against whatever
+  the string it was handed happens to contain — `MongoConnection`, the member
+  fan-out, `diagnose` and `provision` all take the overrides, and omitting them
+  gets the strict rule, which is the direction a forgotten argument has to fail
+  in. And the dashboard can read the concession back: one that cannot be seen
+  after it is made is one nobody reviews.
+
+  There is no checkbox that turns TLS itself off. That is the deployment switch,
+  and it is not a per-cluster question.
 - **It refuses rather than adding `tls=true`.** A server with no TLS would then
   fail its handshake instead, turning a precise refusal into an opaque driver
   error, and a string that says `tls=false` is a statement worth contradicting
