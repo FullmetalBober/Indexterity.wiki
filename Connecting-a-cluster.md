@@ -142,6 +142,14 @@ mongodb://indexterity:<password>@host1,host2/?replicaSet=rs0&authSource=admin
 envelope-encrypted at rest in the control plane; rotate the password anytime and
 re-connect the cluster.
 
+Two things you can change afterwards without losing anything, both under the
+cluster's **Settings** tab: the **connection string** (rotated in place — the new
+one is dialed and verified before it replaces the old) and the **name**. The name
+has to be unique inside your organization, because it is what the sidebar lists
+and what every alert about the cluster is subject-lined with. Neither costs you
+history; **disconnecting does** — it deletes every measurement, recommendation,
+ROI figure and audit row for that cluster, so it is not the way to fix a typo.
+
 ## 6. Replica sets — which members get read
 
 `$indexStats` *and* `$collStats latencyStats` are per member; both sum all of

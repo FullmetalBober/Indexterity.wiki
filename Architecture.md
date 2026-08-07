@@ -1199,7 +1199,7 @@ state, the org switcher, sign out, and the nav rail.
 | `/app/clusters/new` | connecting a cluster, and its cluster quota | none — the quota reads the `org` the layout already warmed |
 | `/app/clusters/$clusterId` (layout) | the cluster's heading, its tabs, and its live-event subscription | `clusters`, to refuse an id this org does not own |
 | `/app/clusters/$clusterId` (index) | ROI, recommendations, latency charts, per-collection footprint, activity | six per-cluster keys |
-| `/app/clusters/$clusterId/settings` | policy, mode, credential rotation, disconnect | `policy` — the cluster's own row came with the layout |
+| `/app/clusters/$clusterId/settings` | name, policy, mode, credential rotation, disconnect | `policy` — the cluster's own row came with the layout |
 | `/app/settings` (layout) | the heading and three tabs | none |
 | `/app/settings` (index) | this org: name, plan, members, roles, invites, leave, delete | none — reads the `org` the layout warmed |
 | `/app/settings/organizations` | the orgs you belong to, invitations addressed to you, and starting another | none — reads `orgs` + `my-invites` |
