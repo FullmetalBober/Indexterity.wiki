@@ -764,11 +764,14 @@ Three consequences a reader will notice.
   that shell again if it turned out to be empty. A fresh account now belongs to
   nothing and lands on a create-org screen; `getOrg` answers `null` for it and
   `listClusters` answers `[]`, because a create screen is not an error page.
-  Making the *next* one is on `/app/org` — the create screen only appears to
-  somebody who belongs to nowhere, so on its own it offered exactly one org per
-  account. Nothing caps how many: a plan is bought per org, so a limit there
-  would be a limit on how much a customer may buy, and the free tier is held by
-  the cluster cap inside each one.
+  Making the *next* one is on `/app/settings/organizations` — the create screen
+  only appears to somebody who belongs to nowhere, so on its own it offered
+  exactly one org per account. It sat on the page about the org you were already
+  in for a while, which was the only surface that could offer a second one;
+  making a new org is a fact about the *set* of them, so it lives with the set.
+  Nothing caps how many: a plan is bought per org, so a limit there would be a
+  limit on how much a customer may buy, and the free tier is held by the cluster
+  cap inside each one.
 - **The switcher is per session.** `session.active_organization_id` replaced
   `members.is_active`, so two browsers can sit in two different orgs. An id
   naming an org the caller has since been removed from is ignored rather than
@@ -1037,34 +1040,65 @@ would re-run a landed pass.
 
 `/app` is a **layout** route, not a page. It owns what every signed-in view
 needs and nothing about any one view: the auth gate, the "api is unreachable"
-state, the cluster bar, the org switcher, sign out, and the nav.
+state, the org switcher, sign out, and the nav rail.
 
 | route | renders | loader |
 |---|---|---|
-| `/app` (layout) | shell + `<Outlet/>`, or the create-org screen when the reader belongs to no org | `clusters` + `org` + `orgs` + `my-invites` |
-| `/app` (index) | ROI, recommendations, latency charts, per-collection footprint, policy, the connect form and its cluster quota | the seven per-cluster keys; the quota reads the `org` the layout already warmed |
-| `/app/org` | members, roles, invites, plan, delete | none — reads `org` and `my-invites` |
-| `/app/account` | the signed-in user: name, password, open sessions | none — reads `me` + `my-sessions` + `my-accounts`, browser-only: they go through better-auth's client, which resolves its URL from the browser's origin |
+| `/app` (layout) | rail + `<Outlet/>`, or the create-org screen when the reader belongs to no org | `clusters` + `org` + `orgs` + `my-invites` |
+| `/app` (index) | nothing — it redirects | reads the warmed `clusters` and `orgs` to decide where |
+| `/app/clusters/new` | connecting a cluster, and its cluster quota | none — the quota reads the `org` the layout already warmed |
+| `/app/clusters/$clusterId` (layout) | the cluster's heading, its tabs, and its live-event subscription | `clusters`, to refuse an id this org does not own |
+| `/app/clusters/$clusterId` (index) | ROI, recommendations, latency charts, per-collection footprint, activity | six per-cluster keys |
+| `/app/clusters/$clusterId/settings` | policy, mode, credential rotation, disconnect | `policy` — the cluster's own row came with the layout |
+| `/app/settings` (layout) | the heading and three tabs | none |
+| `/app/settings` (index) | this org: name, plan, members, roles, invites, leave, delete | none — reads the `org` the layout warmed |
+| `/app/settings/organizations` | the orgs you belong to, invitations addressed to you, and starting another | none — reads `orgs` + `my-invites` |
+| `/app/settings/account` | the signed-in user: name, password, open sessions | none — reads `me` + `my-sessions` + `my-accounts`, browser-only: they go through better-auth's client, which resolves its URL from the browser's origin |
 
 It was one 452-line route that fetched ten things for every navigation, so
-opening the team page pulled a latency series it never drew. Splitting it is
-what makes `/app/org` cost four calls instead of ten.
+opening the team page pulled a latency series it never drew. Splitting it is what
+makes `/app/settings` cost four calls instead of ten — and splitting it again is
+what stops a cluster's overview paying for a policy only its settings tab draws.
+
+**A cluster is an address, not a selection.** It used to be `?cluster=`, and
+"none selected" meant the first — which made a cache key of `null` mean one thing
+before a cluster existed and another after, and left the bar and the panels
+resolving the same question separately. That is what showed as a dashboard
+drawing the previous org's numbers under the new org's name after a switch. The
+id is a path parameter now: concrete before anything reads it, bookmarkable,
+openable in a second tab, linkable from an alert. `/app` is only the redirect
+that answers *which one did you mean* — the first cluster, or `/app/clusters/new`
+when there are none.
+
+That redirect is deliberately in **both** the loader and the component. The
+loader is what makes a cold navigation land without a flash; the component is
+what catches the cases no loader re-runs for, because `invalidateSession` moves
+the cluster list without re-running one — making your first organization,
+switching org, disconnecting the cluster you were looking at, being removed from
+an org. Same rule under `/app/clusters/$clusterId`: the loader refuses an id this
+org does not own, and the component leaves if it stops owning it.
+
+**The dashboard is a dashboard.** No configuration form is on it. A policy is not
+a measurement and neither is a disconnect button; both were under the ROI cards
+because that is where there was room. They are the cluster's own settings tab,
+which is also what lets them be explained at more than badge length.
+
+**Connecting a cluster is onboarding**, not a card at the bottom of the numbers.
+It is one link from every page — which is what somebody connecting their second
+cluster is looking for — and it is where an org with no clusters lands, so the
+empty state *is* the thing to do rather than a dashboard of zeroes with a form
+underneath.
 
 **A limit is drawn where it is spent, not where it is described.** Splitting the
-routes moved `1 / 1 clusters` to `/app/org` along with the rest of the plan, and
-the only page that could then warn you about the cluster cap was the one without
-the connect form on it — the e2e test navigated to go and find the number, which
-is a test agreeing with wherever the number lives rather than defending the
-behaviour. The clusters half of the meter is beside `ConnectClusterForm` now and
-the seats half stays beside the invite form; `/app/org` keeps both as a plan
-summary. Nothing is disabled when the count is full: checking a connection string
-stores nothing, the api owns the refusal, and a button greyed out by a stale
-count would be a lie in the other direction.
-
-Which cluster is on screen is **URL state**, not loader state. `/app` has no
-`loaderDeps`, so selecting another cluster does not refetch the org or the
-member list; the layout picks one out of the cluster list, and "none selected"
-means the first.
+routes once moved `1 / 1 clusters` onto the org page along with the rest of the
+plan, and the only page that could then warn you about the cluster cap was the
+one without the connect form on it — the e2e test navigated to go and find the
+number, which is a test agreeing with wherever the number lives rather than
+defending the behaviour. The clusters half of the meter is beside
+`ConnectClusterForm` now and the seats half stays beside the invite form;
+`/app/settings` keeps both as a plan summary. Nothing is disabled when the count
+is full: checking a connection string stores nothing, the api owns the refusal,
+and a button greyed out by a stale count would be a lie in the other direction.
 
 ### 14.2 Server state
 
@@ -1193,8 +1227,8 @@ All of these are load-bearing:
 - **The client is constructed exactly once**, in `getRouter()`, carried in route
   context, and read back out by the provider. A second `new QueryClient` in the
   root component gives the loaders one cache and the components another.
-- **`useQuery`, not `useSuspenseQuery`.** Sign out and the org link *unmount*
-  the dashboard, and a suspending child lets React hold the previous tree — a
+- **`useQuery`, not `useSuspenseQuery`.** Sign out and the settings link *unmount*
+  a cluster page, and a suspending child lets React hold the previous tree — a
   signed-out user kept looking at the signed-in dashboard.
 - **`staleTime` is 30s**, and the reason is narrow: it is the only setting that
   decides whether mounting refetches, and mounting is what happens right after
@@ -1237,9 +1271,9 @@ replaced the hand-rolled `busy` flags in the auth, connect and policy forms.
 
 Each hook owns the key it invalidates. Components pass only the local state a
 mutation cannot know about (a form to close, an error to show), which is why
-`ClusterBar`, `TeamSection` and `PolicySection` have no callback props: a member
-list should not have to know that leaving an org invalidates more than renaming
-one.
+`ClusterConnection`, `OrgSection` and `PolicySection` have no callback props: a
+member list should not have to know that leaving an org invalidates more than
+renaming one.
 
 **Values arrive with `mutate()`, not with the hook call.** They used to arrive
 with the hook call, and it worked, because they lived in the component's
@@ -1254,7 +1288,7 @@ hands them over.
 The UI is built from **shadcn/ui** components (`components.json`, new-york,
 generated with the CLI into `src/components/ui`). Anything interactive comes
 from there rather than raw elements: Button, Input, Label, Field, Card, Select,
-Checkbox, Separator, Alert, AlertDialog, Tooltip, Badge, Table, Empty, plus **sonner**
+Checkbox, Separator, Alert, AlertDialog, Tooltip, Badge, Table, Empty, Skeleton, plus **sonner**
 for toasts. The one registry item deliberately *not* used is `chart`, which is a
 recharts wrapper — see §14.8. `~` is aliased to `src` in both tsconfig and Vite so future
 `shadcn add` output drops in unmodified.
@@ -1273,6 +1307,45 @@ Every destructive or cluster-affecting action goes through `ConfirmButton`
 (AlertDialog) instead of `window.confirm`, so the dialog can show the exact
 consequence — the revoke command for a disconnect, what a drop will observe
 first, who loses access.
+
+#### A panel says nothing until it has been told something
+
+Every per-cluster read hook answers with `Read<T>` — `{ data, pending }`, in
+`lib/queries/read.ts` — rather than the bare payload it used to.
+
+The bare payload was a nicer API and it was the bug. `isPending` was discarded at
+the hook boundary, so nothing downstream *could* tell "there is nothing here"
+from "we have not been told yet", and both rendered the empty state. Our empty
+states make claims: *"Nothing to review means nothing is obviously wrong"* is a
+safety claim, and it was shown about clusters with forty proposals still in
+flight. *"Nothing collected yet"* told a reader their cluster had never been
+collected. `0 KB` read as a measured zero. Then the data landed and the panel
+swapped — that content-shift *is* the flicker, and it is the same missing third
+state.
+
+`DataTable` takes `loading` and draws skeleton rows inside its real header and
+`<colgroup>`, so the columns are already where the values will land; that is most
+of what makes a skeleton better than a spinner. Its filter box stays put but
+disabled, because a filter over rows that do not exist is a control that silently
+does nothing. The ROI figures, the two latency charts and the policy card each
+have their own pending branch — the policy skeleton deliberately draws no knob
+*states*, since an unticked "Instant create" is a claim about somebody's
+production cluster.
+
+Two things this had to get right:
+
+- **Never on a refetch.** Gated on `isPending` (no data ever), not `isFetching`.
+  These queries poll and every mutation invalidates them; grey bars on a schedule
+  would be worse than the bug.
+- **Never on the server.** The loaders await every read, so nothing is pending
+  during SSR and a cold navigation must show no skeleton at all. Both SSR e2e
+  tests assert that directly — `expect(html).not.toContain('data-slot="skeleton"')`,
+  and zero skeletons with every browser api call blocked. Worth noting the older
+  markers had quietly stopped being enough: a skeleton draws the Policy card's
+  heading too, so `toContain("Policy")` would have passed against a fully
+  client-rendered page.
+
+The empty states themselves are unchanged. This is about not showing them early.
 
 ### 14.4 Landing page and SEO
 
@@ -1617,7 +1690,7 @@ nothing about marks, channels or scales leaves one file:
 components/latency-chart.tsx    LineChart({ title, unit, series }) — unchanged props
 ```
 
-`app.index.tsx` passes the same three props it always did. A breaking release is
+The cluster overview passes the same three props it always did. A breaking release is
 one file to fix, and the callers cannot notice.
 
 #### What the grammar deleted
