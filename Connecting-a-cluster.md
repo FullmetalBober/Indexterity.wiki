@@ -4,6 +4,19 @@ Indexterity never reads your documents. Give it a dedicated user with an
 index-only role — start with analyze-only, upgrade to live-manage when you flip
 the cluster out of read-only mode.
 
+## 0. Supported versions
+
+**MongoDB 6.0 to 8.x.** 4.4 and 5.0 are past end-of-life and have no
+`$queryStats`, so they are refused rather than supported half-well. A server
+below the floor is refused at connect time with that explanation, and every
+write re-checks the version immediately before running, so a cluster downgraded
+or repointed later cannot be half-changed.
+
+A major series newer than anything tested is refused too — this engine drops and
+builds indexes on a live database, and a major release is where command
+behaviour moves. Set `ALLOW_UNTESTED_MONGO_VERSION=true` to run ahead of the
+tested range.
+
 ## 1. Analyze-only (read-only mode)
 
 Enough for collection/index stats, latency and `$queryStats` workload analysis:
@@ -78,12 +91,15 @@ db.grantPrivilegesToRole("indexterityAnalyze", [
 
 ## 3. Sharded clusters
 
-Connect to the `mongos`. For shard-key protection (indexes backing the shard
-key are never dropped), also grant read on config:
+Connect to the `mongos`. Stats aggregate across shards, and each collection's
+shard key is read from `config.collections` so any index it prefixes is
+protected. For that protection, also grant read on config:
 
 ```js
 db.grantRolesToUser("indexterity", [{ role: "read", db: "config" }])
 ```
+
+Without config read, the collection is treated as unsharded.
 
 ## 4. Connection string
 
@@ -94,3 +110,42 @@ mongodb://indexterity:<password>@host1,host2/?replicaSet=rs0&authSource=admin
 `mongodb://` and `mongodb+srv://` are the only accepted schemes. The string is
 envelope-encrypted at rest in the control plane; rotate the password anytime and
 re-connect the cluster.
+
+## 5. Replica sets — which members get read
+
+`$indexStats` *and* `$collStats latencyStats` are per member; both sum all of
+them, so an index used only on a secondary counts as used, and a cluster's write
+latency is read from the node that actually takes writes. Both are aggregations,
+so the driver routes them by read preference — a connection string carrying
+`readPreference=secondaryPreferred` had every latency reading landing on a
+secondary, whose write counters are permanently zero because oplog application
+is not a client write op.
+
+**Which** members, exactly: every one `hello` names, and that is two arrays, not
+one. Electable members are listed under `hosts`, but a `priority: 0` member is
+listed under `passives` — and priority 0 is the normal setting for a secondary
+in another region, so that it cannot win an election across a WAN. Priority
+governs elections and nothing else, so those members serve `secondaryPreferred`
+reads like any other secondary and both arrays are collected from.
+
+**Hidden members are not**, and this is a deliberate limit rather than an
+oversight. They appear in neither array, so reaching them needs
+`replSetGetStatus` or `replSetGetConfig` — cluster privileges the engine role
+does not ask for. Drivers never route reads to a hidden member either, so what
+is missed is direct-connected traffic: BI tools, backups, delayed members. If an
+index exists solely for a hidden analytics node, hint it or keep it out of the
+pipeline.
+
+## 6. `mongodb+srv://` strings
+
+What Atlas hands you carries two settings outside its own text: the scheme
+defaults `tls` to true, and `authSource` arrives in a DNS TXT record the driver
+reads at connect.
+
+Per-member connections have to rewrite the string as plain `mongodb://` — an SRV
+seed cannot be pointed at one host, since its targets live in DNS and the scheme
+forbids a port — so both are carried across explicitly from the live client
+rather than re-parsed from the original text. Without that the member
+connections are plaintext, authenticate against the database in the path, and
+fail; a plain multi-host string was never affected, because its options are in
+the string.

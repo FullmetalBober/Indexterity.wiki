@@ -527,6 +527,20 @@ an active latency incident. Even then it is gated behind per-cluster opt-in and 
 maximum-collection-size threshold, and logged prominently. Drops never skip the
 hide → observe → drop path, regardless of urgency.
 
+How urgent comes from `docsExamined` — the documents the server actually walked
+— not from table size:
+
+| the scan | treatment |
+|----------|-----------|
+| ≥ 10M documents walked, or ≥ 500k per execution | **critical** — auto-approved with `instantCreate`, and the build skips the change window |
+| ≥ 1M walked, or a collection over 100k documents | elevated — auto-approved with `instantCreate`, build waits for the window |
+| anything smaller | routine — proposed for a human |
+
+Workload analysis runs **hourly**, on its own half-hour offset from the collect
+pass rather than behind it, because a missing index costs on every execution and
+most of the old delay was waiting to notice. A critical scan goes from first
+sighting to built index in minutes rather than the better part of a day.
+
 ---
 
 ## 8. Verification & ROI
@@ -988,6 +1002,17 @@ Simulated over a year at the 6h cadence for a realistic mix (80% idle indexes):
 113 MB → 79 MB with the dimension alone (30%), → 16 MB with runs as well (86%).
 An index nobody touches costs one row rather than 1,460, which is the property
 that makes shortening the cadence a load question and not a storage bill.
+
+**The cadence is hourly, and the ceiling on it is one table.** Storing only what
+changed made index history nearly free — measured on real data, 76% of looks
+collapse into an extended run — but `latency_samples` collapses *none* of them.
+`$collStats` totals move on any operation, so a live collection differs at every
+look and there is nothing to run-length: that table grows in step with the
+cadence while index history grows at about a quarter of the rate. Hourly is a
+usable trend where 6h gave four points a day; going shorter is a question for
+`getLatencySeries` becoming bounded and old latency history being rolled up
+first, not a question of load. A collect takes under a second against a hundred
+collections, and about a round trip per collection against a remote cluster.
 
 **Why omission was not an option.** `maxGapHours` and the usage trust gate read a
 hole in the series as *"we stopped watching, so absence of usage proves nothing"* —

@@ -12,8 +12,12 @@ observe window, a pre-flight check and a read-latency regression test.
 - **[Architecture](Architecture)** — how the system is put together: the
   analysis engine, the apply pipeline, engine ports, security, the data model,
   the dashboard, deployment and metrics.
+- **[Plans and policy](Plans-and-policy)** — the per-cluster knobs, how the
+  observe window scales to the index, how a recommendation is scored, and what
+  each plan entitles an organization to.
 - **[Connecting a cluster](Connecting-a-cluster)** — the MongoDB user Indexterity
-  needs, and the exact `createRole` snippets for analyze-only and live-manage.
+  needs, the exact `createRole` snippets for analyze-only and live-manage, and
+  which replica-set members get read.
 
 ## Not here, on purpose
 
