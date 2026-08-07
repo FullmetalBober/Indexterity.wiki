@@ -89,7 +89,38 @@ db.grantPrivilegesToRole("indexterityAnalyze", [
 ])
 ```
 
-## 3. Sharded clusters
+## 3. Or let Indexterity create the user for you
+
+Sections 1 and 2 are the manual path. If the string you paste on the connect
+form can create users, the form offers to do it for you instead: it creates the
+`indexterityEngine` role — the privileges above and nothing else, so still no
+`find` on your collections — and an `idx_…` user holding it. The string you
+pasted is used once and never stored; only the new user's string is kept
+(envelope-encrypted), and it is shown to you once.
+
+The offer needs three actions on `admin`:
+
+| Action | What it is for |
+| --- | --- |
+| `createRole` | defining the `indexterityEngine` role |
+| `createUser` | creating the `idx_…` user |
+| `grantRole` | attaching that role to that user |
+
+`userAdminAnyDatabase` carries all three, and so does `root`. The preflight
+lists them alongside the engine's own privileges, and **when one is missing it
+says which** — grant it and press *Check access* again. Connecting without them
+is not a failure, it is the other path: the string you pasted is what gets
+stored (encrypted) and dialed on every collect.
+
+**Atlas has none of the three.** Atlas manages database users through its own UI
+and API, and no connection string it issues can create one — follow sections 1
+and 2 there and connect with the user you made.
+
+Revoke the provisioned user whenever you like: `db.dropUser("idx_…")` in
+`admin`. Disconnecting the cluster hands you that exact command, because by then
+the control plane no longer holds credentials that could run it.
+
+## 4. Sharded clusters
 
 Connect to the `mongos`. Stats aggregate across shards, and each collection's
 shard key is read from `config.collections` so any index it prefixes is
@@ -101,7 +132,7 @@ db.grantRolesToUser("indexterity", [{ role: "read", db: "config" }])
 
 Without config read, the collection is treated as unsharded.
 
-## 4. Connection string
+## 5. Connection string
 
 ```
 mongodb://indexterity:<password>@host1,host2/?replicaSet=rs0&authSource=admin
@@ -111,7 +142,7 @@ mongodb://indexterity:<password>@host1,host2/?replicaSet=rs0&authSource=admin
 envelope-encrypted at rest in the control plane; rotate the password anytime and
 re-connect the cluster.
 
-## 5. Replica sets — which members get read
+## 6. Replica sets — which members get read
 
 `$indexStats` *and* `$collStats latencyStats` are per member; both sum all of
 them, so an index used only on a secondary counts as used, and a cluster's write
@@ -136,7 +167,7 @@ is missed is direct-connected traffic: BI tools, backups, delayed members. If an
 index exists solely for a hidden analytics node, hint it or keep it out of the
 pipeline.
 
-## 6. `mongodb+srv://` strings
+## 7. `mongodb+srv://` strings
 
 What Atlas hands you carries two settings outside its own text: the scheme
 defaults `tls` to true, and `authSource` arrives in a DNS TXT record the driver
