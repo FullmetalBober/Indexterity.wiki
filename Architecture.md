@@ -726,8 +726,13 @@ Three deliberate edges:
   the string it was handed happens to contain — `MongoConnection`, the member
   fan-out, `diagnose` and `provision` all take the overrides, and omitting them
   gets the strict rule, which is the direction a forgotten argument has to fail
-  in. And the dashboard can read the concession back: one that cannot be seen
-  after it is made is one nobody reviews.
+  in. And it is drawn back: `ClusterHeader` puts a badge naming exactly
+  which checks are off beside the read-only badge, in the same place a reader
+  already looks to decide whether to believe what is underneath. `tlsInsecure`
+  reports alone when it is on, because it is a superset of the other two and
+  listing them beside it would read as three problems where there is one broader
+  one. A concession is chosen once, at a moment when the only goal is getting the
+  connection to work — one nobody can see afterwards is one nobody reviews.
 
   There is no checkbox that turns TLS itself off. That is the deployment switch,
   and it is not a per-cluster question.
