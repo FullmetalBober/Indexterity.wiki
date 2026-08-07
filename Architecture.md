@@ -681,6 +681,46 @@ addresses; the practical mitigations in place are the per-user dial budget and
 the fact that a rebound target still has to speak the MongoDB wire protocol and
 authenticate before anything is stored.
 
+**The transport must be encrypted, and validated.** `mongo/client.ts` is the one
+place a driver client is constructed, and it refuses a string that would not
+connect over validated TLS unless `ALLOW_INSECURE_CLUSTER_TLS=true`.
+
+The chokepoint is the design, not a detail. There were four `new MongoClient`
+sites — the pooled session, the onboarding diagnosis, and provisioning's admin
+and probe clients — and none of them said anything about transport, so
+`mongodb+srv://` customers were encrypted by accident of the scheme while a
+pasted `mongodb://host:27017/db` sent SCRAM and every collection name in the
+clear. A guard in `guardDial` beside the address check would not have been
+enough on its own: the worker never goes through the controller — `jobs/
+connection-pool.ts` opens the STORED string — so onboarding-only enforcement
+stops new plaintext clusters and lets every existing one keep dialling forever.
+`guardDial` does call it, but only so onboarding can refuse with the reason
+rather than surface the same refusal as a 502 out of `diagnose`; it runs AFTER
+the address guard, because a private target is refused for being private
+whatever its transport.
+
+Three deliberate edges:
+
+- **`tlsInsecure`, `tlsAllowInvalidCertificates` and `tlsAllowInvalidHostnames`
+  count as plaintext.** TLS whose certificate nobody checks is a connection
+  anyone in the path can be — accepting it would be enforcing the ceremony
+  rather than the property.
+- **It refuses rather than adding `tls=true`.** A server with no TLS would then
+  fail its handshake instead, turning a precise refusal into an opaque driver
+  error, and a string that says `tls=false` is a statement worth contradicting
+  out loud.
+- **Its own switch, not `ALLOW_PRIVATE_CLUSTER_TARGETS`.** A VPC-peered or
+  PrivateLink Atlas cluster is a private address that must still be forced to
+  TLS, so coupling a transport rule to an addressing rule would quietly weaken
+  the deployments that most look like they need the exception.
+
+A cluster already stored with a plaintext string takes the `UnsupportedServer`
+shape in `jobs/tasks.ts`: skip the pass, warn every tick, mail the owners once a
+day, never retry — no retry fixes a connection string. Its own `insecure`
+outcome label rather than `unreachable`, because the cluster may be perfectly
+healthy and we are the ones declining to dial it; reporting "we could not reach
+you" would send the owner hunting a firewall that is not the problem.
+
 **The front door must not be open by default.** `SIGNUP_MODE` (`invite` by
 default) gates account creation for both password and OAuth sign-ups via
 better-auth's `user.create.before` hook: the first account bootstraps the
