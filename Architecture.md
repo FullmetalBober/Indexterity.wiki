@@ -1293,7 +1293,7 @@ for toasts. The one registry item deliberately *not* used is `chart`, which is a
 recharts wrapper — see §14.8. `~` is aliased to `src` in both tsconfig and Vite so future
 `shadcn add` output drops in unmodified.
 
-Three deliberate deviations, all of them the repo's own standards (§16) applied
+Four deliberate deviations. Three are the repo's own standards (§16) applied
 to generated code. The sonner wrapper is rewritten to drop `next-themes` and its
 two `as` casts (the repo forbids assertions). `Field` drops the registry's
 `role="group"`: a group with no accessible name announces nothing — the label
@@ -1302,6 +1302,21 @@ and `FieldSet`, which is a real `<fieldset>`, is the component for grouping that
 is actually announced. And card headings stay real `<h3>`/`<dt>` elements rather
 than `CardTitle` on the landing page, because its heading outline is
 load-bearing for SEO.
+
+The fourth is a product call rather than a standard: `Label` drops the
+registry's `select-none`. Upstream carries it because a label is a click target
+for its control, so a double-click that highlights a word instead of focusing
+the input reads as a misfire. That holds for a checkbox row and for nothing else
+here, where a label names a namespace, a username, a cluster id, a knob whose
+exact spelling the reader is about to grep for — and text that refuses to
+highlight reads as a broken page. It is passed back in at the one call site
+where the original reasoning survives, `CheckboxField` in `components/form.tsx`.
+`SelectItem` keeps its copy, which is the same decision rather than an exception
+to it: Radix commits an option on mouse `pointerup`, so a drag across one ends
+by choosing it and unmounting the listbox. The highlight could never last long
+enough to be copied, and in the org switcher the attempt to copy would have
+switched orgs on the way. Org names are selectable where they are actually read
+— the card title and the rename box on the settings page.
 
 Every destructive or cluster-affecting action goes through `ConfirmButton`
 (AlertDialog) instead of `window.confirm`, so the dialog can show the exact
