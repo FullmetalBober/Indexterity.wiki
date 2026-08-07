@@ -949,12 +949,77 @@ name and names each provisioned user with the command to drop it. Dropping those
 needs admin credentials we deliberately never kept, and after the row is gone
 there is nothing left to name them from.
 
+### 10.5 Rate limits — two limiters, and which number applies
+
+There are **two** rate limiters in front of the api, they are not alternatives,
+and for a while only one of them was the one that mattered.
+
+| | `@fastify/rate-limit` (`main.ts`) | better-auth's own (`auth/rate-limit.ts`) |
+|---|---|---|
+| covers | every route, the oRPC ones included | `/api/auth/*` only, per path |
+| on when | always | `NODE_ENV=production` — which the api image sets, and the dev stack does not |
+| counters | this process's memory | `rate_limit` in Postgres |
+| knobs | `RATE_LIMIT_MAX` (300/min), `AUTH_RATE_LIMIT_MAX` (20/min on `/api/auth/*`) | `AUTH_RATE_LIMIT_MAX`, on the credential endpoints |
+
+**The Fastify limiter is per replica, and that is a property of the design.** Its
+counters are in memory, so `api.replicas: 2` means `RATE_LIMIT_MAX × 2` across the
+deployment, and a rolling deploy hands every bucket back at zero. The
+multiplication is the smaller half: memory counters make the limit
+*non-deterministic under load*, since which pod a request lands on decides which
+bucket it spends — so an attacker spreading requests gets the sum, while a
+legitimate user behind a shared NAT can trip on one pod while another sits empty.
+Read the documented number as "per replica, per minute, roughly".
+
+**better-auth's is the one that decides a sign-in**, and it was invisible. Its
+default is 3 requests per 10s on the credential endpoints — tighter than anything
+we advertise, so `AUTH_RATE_LIMIT_MAX=20` was a documented number that never
+applied to `/sign-in`. Measured before the change: 22 of 25 sign-in attempts
+throttled under `NODE_ENV=production`, 0 with it unset. Two things fixed that:
+
+- `rateLimit.storage: "database"` — the counters live in `rate_limit` (one row per
+  client address and path), so every replica counts against **one** total and a
+  rollout does not reset it. better-auth prunes rows past the widest window on
+  each write, so the table needs no retention job of ours.
+- `customRules` on `/sign-in/*`, `/sign-up/*`, `/change-password` and
+  `/change-email`, priced at `AUTH_RATE_LIMIT_MAX` per minute. The configured
+  number is now the effective one.
+
+Two defaults are deliberately left alone. The **global** auth limit stays
+better-auth's 100 per 10s, because the dashboard reads its session through
+`/api/auth` on ordinary navigation and pricing the whole surface at the credential
+number would throttle reading rather than guessing. And the **mail-sending**
+endpoints (`/request-password-reset`, `/forget-password`,
+`/send-verification-email`) stay at better-auth's 3 a minute: each one sends an
+email to somebody who did not ask for it, which is a different limit with a
+different reason.
+
+**Both limiters need to know who the client is, and they ask differently.**
+Fastify takes `TRUST_PROXY` as `true`, a hop count, or a CIDR list. better-auth
+takes only ranges: given no list it believes `X-Forwarded-For` **only when it
+carries exactly one address**, and an ingress adds itself as a second hop — so
+every caller resolved to one shared `no-trusted-ip` bucket, which is a limit that
+throttles your users and not an attacker. So the CIDR entries of `TRUST_PROXY` are
+handed to better-auth as `trustedProxies`, and behind a multi-hop proxy **a CIDR
+list is the setting that gets per-client budgets**; `TRUST_PROXY=true` leaves
+better-auth resolving nothing. `IndexterityAuthRateLimited` firing with a
+single-bucket configuration looks exactly like a brute-force attempt, which is why
+the alert names this before it names the limit.
+
+What is still per replica: everything the Fastify limiter counts, which is every
+oRPC route. Sharing those too would mean Redis (`secondaryStorage` plus a store
+for `@fastify/rate-limit`) — correct, and the first hard dependency this control
+plane would take on something other than Postgres, so it waits for a deployment
+that needs it.
+
 ---
 
 ## 11. Data model (PostgreSQL / Drizzle)
 
 - **better-auth tables** (users, sessions, accounts) — via the better-auth Drizzle
-  adapter.
+  adapter. **rate_limit** joins them when `rateLimit.storage: "database"` is set,
+  which it is: one row per (client address, auth path), so the auth budget is the
+  deployment's rather than each pod's memory (§10.5). better-auth prunes it on
+  write; nothing of ours has to.
 - **organizations**, **members**, **invites** — multi-tenant; everything scoped
   by `orgId`, and all three are better-auth's organization plugin's models under
   our own names (§9.3). `organizations` carries a unique `slug` (required by the
