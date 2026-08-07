@@ -1011,6 +1011,85 @@ for `@fastify/rate-limit`) — correct, and the first hard dependency this contr
 plane would take on something other than Postgres, so it waits for a deployment
 that needs it.
 
+### 10.6 The security trail — who did it, not just what was done
+
+`actions` is an immutable record of every index operation: kind, actor, result,
+namespace, index name, timestamp. It covers exactly one half of what this system
+does. The other half — sign-ins, who became an owner, who was removed, whose
+credentials were rotated — left **no row anywhere** (#53). `session` and `account`
+are current state, not events: a revoked session is a deleted row.
+
+The asymmetry was the problem. The index trail exists so that when an index
+disappears you can prove what removed it and why, and that story had a hole in the
+middle: it could say *this drop was approved by user X* and not how X came to be an
+owner, or whether X was the person behind that account at the time. For an install
+where one org's owners can reach another team's production database, that is the
+question an incident actually asks.
+
+`security_events` records the owner-level acts, one row each, never updated:
+
+| group | events |
+|---|---|
+| authentication | `ACCOUNT_CREATED`, `SIGN_IN`, `SIGN_IN_FAILED`, `SIGN_OUT`, `SESSION_REVOKED` |
+| membership | `MEMBER_ROLE_CHANGED`, `MEMBER_REMOVED`, `MEMBER_LEFT`, `INVITE_CREATED`, `INVITE_ACCEPTED`, `ORG_CREATED`, `ORG_DELETED` |
+| a cluster's access | `CLUSTER_CONNECTED`, `CLUSTER_DISCONNECTED`, `CLUSTER_CREDENTIALS_ROTATED`, `CLUSTER_MODE_CHANGED` |
+
+Four choices in the schema, each one a question the issue asked to settle
+deliberately:
+
+- **A second table, not a column on `actions`.** `actions` hangs off a
+  recommendation, cascades from a cluster and ages out with the plan's history
+  window. These are per org, several have no cluster at all, and making the
+  recommendation key nullable would leave every existing reader filtering for rows
+  it never wanted.
+- **Nothing cascades in.** Every foreign key is `set null`, and the actor's email
+  and the target's name are kept beside the ids — so a row still reads after the
+  org, cluster or account it named is gone. A trail that a deleted org takes with
+  it answers nothing about the org that was deleted. `CLUSTER_DISCONNECTED` goes
+  further and carries the cluster's id in its metadata, because by the time it is
+  written the row it would point at has been deleted.
+- **It does not age out** with the plan's window. The incident that needs these
+  rows is usually older than the day it is noticed.
+- **IP and user agent are stored**, which is personal data and is no more of it
+  than `session` already holds: an incident asks which address and which client,
+  and "an owner, from somewhere, on something" is not an answer. The address is
+  **null rather than wrong** when it cannot be established — the api's own handlers
+  use Fastify's resolved `request.ip`, and the better-auth half reads a forwarded
+  header only when `TRUST_PROXY` says a proxy is in front (§10.5).
+
+**Where the actor comes from is the load-bearing part.** `databaseHooks.session.create`
+would see a sign-in, and the organization plugin's `afterUpdateMemberRole` would see
+a promotion — but the plugin's hooks are handed the member, the target user and the
+org, and never the caller. "Who promoted whom" is the question the table exists for,
+so it is recorded from an after-middleware, with better-auth's own
+`getSessionFromCtx` resolving the actor the same way its `sessionMiddleware` does.
+
+Two things there were established by measurement rather than by reading the types,
+both caught by an integration test asserting that no row has a null actor:
+
+- `ctx.context.session` is **empty** in an after-hook even on routes that required a
+  session. Every org event landed anonymous until the actor was resolved explicitly.
+- A **sign-out cannot be recorded there at all** — by the time the hook runs it has
+  destroyed the session that would identify who signed out. That one comes from
+  `databaseHooks.session.delete`, whose payload IS the session that ended.
+  Revocations are *not* recorded there, because the middleware sees those with the
+  revoker's own session intact and bulk revocation does not delete row by row.
+
+Two deliberate omissions. **No credential is copied in**: `/revoke-session`
+identifies its target by session token, so that row records the scope and not the
+token, and a cluster's row records the provisioned username and never a connection
+string — this table is read by people who are not meant to be able to use what it
+records, and a test asserts it. And **`previousRole` is not recorded**: only the
+plugin hook is given it, so a row says what the member is now and who made them
+that; the role before is the previous `MEMBER_ROLE_CHANGED` row for that target,
+which is what a trail is for.
+
+Recording is best-effort and logged. A problem with this table must not stop people
+signing in, and refusing the sign-in would not un-record it either — the act
+already happened. Nothing reads the trail through the api yet: it is written, and
+surfacing it in the dashboard is a separate question about who should be allowed to
+read it.
+
 ---
 
 ## 11. Data model (PostgreSQL / Drizzle)
@@ -1035,6 +1114,9 @@ that needs it.
   because jsonb stores its keys sorted), so a rebuilt index gains a row instead of
   overwriting one and older snapshots stay joined to the shape they were taken
   under.
+- **security_events** — the owner-level acts: authentication, membership, and what
+  was done to a cluster's access (§10.6). Per org, cluster nullable, every foreign
+  key `set null`, and no retention window.
 - **index_snapshots** — time series, and only the measurement: `index_id`, size,
   per-member ops, `hinted`, and the run bounds `capturedAt` / `lastSeenAt` /
   `observations`. See §11.2.
