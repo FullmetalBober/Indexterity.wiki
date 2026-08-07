@@ -205,6 +205,24 @@ it is **per-member**. Consequences the engine must handle:
   coverage currently has no signal — a `rs.conf()` hostname that does not resolve
   from our network is indistinguishable from a member that does not exist. The
   dashboard has never named a member either; both are the subject of #100.
+- **And it hid something the size of "no SRV cluster ever worked".** A member
+  connection is built by rewriting the cluster's string as plain `mongodb://`,
+  because an SRV seed cannot be pointed at one host — its targets live in DNS and
+  the scheme forbids a port. But `mongodb+srv://` keeps two settings *outside its
+  own text*: the scheme defaults `tls` to true, and `authSource` is published in a
+  DNS TXT record the driver reads at connect (`VALID_TXT_RECORDS` in the driver's
+  `connection_string.js`). The rewrite kept neither, so every member connection to
+  an Atlas cluster was plaintext against a TLS-only listener, and — once that was
+  fixed — authenticated against the database in the path. Measured against a
+  `requireTLS` + `--auth` mongod: as-built refused at the handshake, `+tls` gave
+  "Authentication failed", `+tls +authSource` connected. Two breakages in series,
+  each hidden by the same `catch`, which is why the failure presented as "this
+  cluster appears to be a standalone" for as long as SRV has been supported. Both
+  values are now carried from the LIVE client (`MongoConnection.resolved()`), not
+  re-derived from the original string — the driver has already done the DNS work
+  by the time members are opened, and repeating it would be a second source of
+  truth. A plain multi-host string was never affected: its options are in its text
+  and the rewrite copies them.
 - **`$collStats latencyStats` is per-member too**, and it took a second bug report
   to act on it. Both are *aggregations*, so the driver routes them by read
   preference: a customer string carrying `readPreference=secondaryPreferred` or
