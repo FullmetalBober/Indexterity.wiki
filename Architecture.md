@@ -953,9 +953,18 @@ Three consequences a reader will notice.
   gated on freshness, shortening it would tax every daily user to close a window
   the fresh tier already closed.
 - **A second factor, demanded of owners when the deployment says so** (#55,
-  D44). better-auth's `twoFactor` plugin — TOTP + backup codes, no
-  OTP-over-email (the mailbox is what a password reset already trusts, so a code
-  sent there is the first factor in a costume). `REQUIRE_OWNER_2FA` is a posture
+  D44). better-auth's `twoFactor` plugin — an authenticator app (TOTP), backup
+  codes, and a six-digit code mailed to the account's address where SMTP is
+  configured (5-minute expiry, 5 attempts, stored hashed). The emailed code is
+  gated on mail actually working: `sendMail` no-ops without SMTP, so
+  `hooks.before` refuses `/two-factor/send-otp` with `EMAIL_NOT_CONFIGURED`
+  rather than answering 200 for a code nobody receives. Its cost is recorded
+  rather than hidden — the mailbox is where a password reset lands, so an
+  emailed code defends against an attacker holding the password and not against
+  one holding the inbox, and since it is available to every enrolled account it
+  also sets the ceiling on what 2FA is worth here. Making it a per-account
+  choice is a `user` column and a check on the same hook, and is the shape to
+  reach for if that ceiling starts mattering. `REQUIRE_OWNER_2FA` is a posture
   flag like `SIGNUP_MODE`: off, everything works as before and enrolment is
   available from the account page; on, every owner-only mutation
   (`TenancyService.requireOwner`) and the four org routes that reshape access —
