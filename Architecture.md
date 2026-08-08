@@ -71,7 +71,7 @@ Do **not** compete on auto-create on Atlas. Compete on safe cleanup everywhere.
 | Data fetching (web) | **TanStack Query** (+ `@tanstack/react-router-ssr-query`) | every read and every write; the ssr-query package carries the cache across SSR (§14.2) |
 | Live updates (web) | **SSE** — an oRPC `eventIterator` route, postgres `NOTIFY` between worker and api | a worker pass lands on the dashboard without a reload, as invalidations of the same keys (§14.9) |
 | Forms (web) | **TanStack Form** + shadcn `Field` | every form, validated against the api's own zod input schemas (§14.6) |
-| Tables (web) | **TanStack Table v9** + **TanStack Virtual** + shadcn `Table` | sorting and filtering for all three dashboard tables; the two unbounded ones virtualize (§14.7) |
+| Tables (web) | **TanStack Table v9** + **TanStack Virtual** + shadcn `Table` | sorting and filtering for all three dashboard tables; the long ones virtualize, and the api caps what it sends them (§14.7, D47) |
 | Charts (web) | **TanStack Charts** (pre-1.0, wrapped) | the latency line charts; replaced recharts (§14.8) |
 | Job queue | **graphile-worker** | Postgres-backed jobs (no Redis) |
 | Crypto | **@noble/ciphers** | envelope encryption for secrets |
@@ -200,11 +200,23 @@ it is **per-member**. Consequences the engine must handle:
   Drivers never route reads to a hidden member either, so what is missed is
   direct-connected traffic — BI tools, backups, delayed members. A privilege
   decision, deliberately not folded into the fix above.
-- **A member we cannot dial is silently absent** (`members.ts`, the `catch` around
-  `connect`). Down is normal and must not fail a collect, but it means partial
-  coverage currently has no signal — a `rs.conf()` hostname that does not resolve
-  from our network is indistinguishable from a member that does not exist. The
-  dashboard has never named a member either; both are the subject of #100.
+- **A member we cannot dial is recorded, and the dashboard names it** (#100,
+  D46). `MemberConnections` keeps every dial's outcome — answered / unreachable /
+  refused (the net guard declining an address the cluster named, a policy fact
+  rather than member health) — and the collect writes the roster to
+  `cluster_rosters`: one row per cluster, jsonb members + `collectedAt`, replaced
+  whole each collect. Deliberately not a history table; "which nodes, and did we
+  reach them" is a question about now, and a per-collect log of it would grow
+  with the cadence for a past nobody asks about. Each answering node's role comes
+  from its own `hello` (no privilege — it is the pre-auth handshake, and the
+  primary's `hello` names only which host is primary while a node admits to being
+  a secondary itself), so the overview's Nodes panel can say "4 of 5 members
+  answered" instead of summing the gap away. A collect that cannot establish a
+  roster at all leaves the previous one standing with its own timestamp — "as of
+  six hours ago" is honest, an empty panel is not. Down is still normal and still
+  must not fail a collect; it is just no longer silent. The per-node split of
+  latency and usage is the deferred half: it needs a storage decision on the one
+  table that already grows with the cadence (D39).
 - **And it hid something the size of "no SRV cluster ever worked".** A member
   connection is built by rewriting the cluster's string as plain `mongodb://`,
   because an SRV seed cannot be pointed at one host — its targets live in DNS and
@@ -312,7 +324,9 @@ move on any operation, so a live collection differs at every look and there is
 nothing to run-length. That table therefore grows in step with the cadence, at a
 measured 717 bytes per row including indexes, while index history grows at roughly
 a quarter of the rate. It is the table that sets the ceiling, and it is the one
-behind the still-unbounded `getLatencySeries` (#64).
+behind `getLatencySeries` — whose *read* is bounded now (a 30-day window and a
+top-N, D47), though the table it reads still grows with the cadence, which is
+what any move to a sub-hourly cadence has to answer for first.
 
 **Load is not the constraint.** A collect takes 0.66–0.76s against ~100
 collections. `collectSnapshots` walks databases and collections serially with five
@@ -920,6 +934,57 @@ Three consequences a reader will notice.
   invitation id is not a secret now; accepting requires being signed in as the
   invited address, so the api lists your own invitations to you (`GET
   /api/invites`) instead of asking you to paste one.
+- **Three acts need a sign-in from the last hour, not just an owner session**
+  (#52, D43). `TenancyService.requireFreshOwner` gates going live,
+  `rotateConnection` and `deleteCluster` on the session row's `createdAt` being
+  within `SESSION_FRESH_AGE_SECONDS` (one hour, in `@repo/contracts`) — the
+  rolling refresh never touches `createdAt`, so only an actual sign-in clears
+  it. `requireOwner` asked *are you an owner* and nothing ever asked *are you
+  here right now*; a week-old session on a borrowed laptop answers the first.
+  The refusal is its own code, `SESSION_NOT_FRESH`, which the dashboard answers
+  with a password prompt that re-fires the refused action (`ReauthDialog`),
+  carrying the active org onto the new session by hand — better-auth mints it
+  with `activeOrganizationId` null, so a multi-org owner would otherwise come
+  back from the prompt in their oldest org and the retried act would 404.
+  Flipping a cluster *back* to read-only rides plain `requireOwner` on purpose:
+  an emergency stop that waits on a password is not one. The session lifetime
+  itself stays better-auth's 7d rolling / 1d refresh, now stated in
+  `auth.config.ts` as a decision rather than inherited — with the dangerous acts
+  gated on freshness, shortening it would tax every daily user to close a window
+  the fresh tier already closed.
+- **A second factor, demanded of owners when the deployment says so** (#55,
+  D44). better-auth's `twoFactor` plugin — TOTP + backup codes, no
+  OTP-over-email (the mailbox is what a password reset already trusts, so a code
+  sent there is the first factor in a costume). `REQUIRE_OWNER_2FA` is a posture
+  flag like `SIGNUP_MODE`: off, everything works as before and enrolment is
+  available from the account page; on, every owner-only mutation
+  (`TenancyService.requireOwner`) and the four org routes that reshape access —
+  invite, remove, role change, org delete, gated by a `hooks.before` in
+  `auth.config.ts` because organizationHooks are handed the member and never the
+  caller — refuse with `TWO_FACTOR_REQUIRED` until a code has verified. Owner of
+  ANY org, since the posture is per account. Credential accounts only: a GitHub
+  sign-in cannot enrol a TOTP and brings its provider's second factor, so the
+  gate reads the `account` table live and stands aside. Backup codes are the
+  recovery path, shown exactly once with the same only-copy treatment as a
+  provisioned connection string; losing device and codes together is an operator
+  reset, deliberately never self-serve. The cookie cache learns
+  `user.twoFactorEnabled` the same way it learns org changes — POST
+  `/two-factor/*` expires the cache cookie in `hooks.after`, or an owner who just
+  enrolled stays refused for the cache's maxAge.
+- **The sign-in address can change** (#83, D45). Verified accounts approve from
+  the current address (`sendChangeEmailConfirmation`), then the new address
+  verifies itself; unverified accounts flip at once
+  (`updateEmailWithoutVerification`) and the new address gets the verification
+  mail — an address that never proved anything approving its own replacement is
+  theatre, and this is also what keeps the flow usable without SMTP. The signup
+  gate applies to the change, refused in a `hooks.before` on `/change-email` with
+  the gate's own reason before any token is minted: `SIGNUP_MODE` decides which
+  addresses may hold an account, and renaming one must not walk around it. The
+  old inbox is told either way, better-auth demands a fresh session on the route
+  (the same hour as the fresh tier above), and a change to a taken address
+  answers success and does nothing — its anti-enumeration behaviour, kept.
+  In-flight invitations to the old address expire unclaimed; they key on the
+  session's email, and re-inviting is one click.
 - **Deciding who is asking costs one round trip, usually zero.** `requireSession`
   resolves `auth.api.getSession` once per request and memoizes it on the request
   object — several endpoints ask twice (the handler for the org, `guardDial` for
@@ -1957,10 +2022,22 @@ Row heights are measured rather than assumed — a recommendation's score cell g
 a second line once a drop is scheduled, and its rationale is prose that wraps — so
 `estimateRowHeight` is only the opening guess and `measureElement` corrects it.
 
-**What this does not fix.** The payload is still unbounded: virtualizing is a
-render-cost fix, and a cluster with 20k recommendations still ships 20k rows of
-JSON and parses them. That wants a limit or a cursor on the contract, and no read
-in `packages/contracts` currently takes one.
+**What this does not fix — and what did.** Virtualizing is a render-cost fix, so
+the payload stayed whole; #64 measured it and capped it (D47). On a seeded worst
+case — 200 collections × 90 days of hourly readings, 4,000 indexes each with a
+proposal — `getLatencySeries` shipped **30.9 MB in 4.2 s** to draw four
+collections, `listRecommendations` 1.86 MB, `getCollections` 55 KB. So the series
+takes a 30-day window plus a top-N by evidence, with `totalCollections` beside
+them (the before/after summary still reads the full plan window); the
+recommendations read returns the 500 highest-scoring — ordered in SQL, because a
+cap without an order is a random sample — plus a `total` the table prints as
+"showing the 500 highest-scoring of 4,000". That number is load-bearing: the
+sorting and filtering below it are still client-side (D33), so without it the
+filter would claim authority over rows never sent. `getCollections` is left
+unbounded on the measurement. Server-side sort/filter/cursor params were priced
+and declined — they make the filter box a debounced round trip and move every
+default order into the api — and remain the right shape the day a customer needs
+row 3,000.
 
 One consequence outside the app: jsdom performs no layout and reports
 `offsetHeight`/`offsetWidth` as 0, which are the exact two properties the
