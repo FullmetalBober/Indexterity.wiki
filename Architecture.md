@@ -160,7 +160,9 @@ the deepest test coverage.
 | `DROP_REDUNDANT` | index is a prefix of another, options compatible | medium |
 | `MERGE` | two indexes replaceable by one superset | medium |
 | `CREATE` | workload needs it (phase 2 — needs profiler) | low (additive) |
-| `UPDATE` | option change (e.g. add partial filter) | low |
+| `UPDATE` | extend an index to a wider key set, or narrow it to a shorter one | low |
+| `REORDER` | a PROTECTED compound index's key DIRECTIONS cannot serve a sort the workload performs. Same keys, same order, built before the original is retired — approval-only (§6.5) | low (additive; nothing is unenforced at any instant) |
+| `ADVISORY_REVIEW` | a finding a human has to act on: a TTL candidate, or a direction mismatch the engine may not fix itself | none (nothing is applied) |
 
 ### 6.2 Usage detection — the subtlety that causes outages if wrong
 
@@ -396,7 +398,98 @@ Hard block. These are never eligible for an automated drop, regardless of usage:
 - Any index younger than the observation window (insufficient data).
 - Any index used on **any** replica-set member.
 
-Bias: when uncertain, keep.
+Bias: when uncertain, keep. The one exception is not an exception to that bias —
+see below: re-ordering a protected index's key DIRECTIONS removes nothing, and
+is the only change to this list's members the engine will ever propose.
+
+#### The one change the engine will make to a protected index
+
+Re-ordering, and it removes nothing.
+
+A unique index's guarantee is a property of its key **set**, not of its key
+**directions**: `{a: 1, b: 1}` unique and `{a: 1, b: -1}` unique enforce exactly
+the same rule. That is verified against mongod 8.2 rather than reasoned about —
+both indexes coexist, a duplicate is refused while both are present, and after
+dropping the ascending one the descending one still refuses it. So a direction
+change is a swap, not a drop, and the whole of the never-drop argument above
+(dropping one permits data no latency gate can detect) simply does not apply.
+
+**The addressable set is much smaller than "unique indexes", and every exclusion
+is a fact about MongoDB rather than a policy:**
+
+| out | why |
+|---|---|
+| single-field | the server walks an index in either direction, so `{a:1}` already serves `sort({a:-1})`. Direction only means something BETWEEN keys — and most unique indexes in the wild are single-field (email, slug, external id) |
+| TTL | single-field only in MongoDB, so there is never a direction to change |
+| shard key | cannot be dropped, and a hashed shard key cannot be re-ordered, so the original could never be retired |
+| `_id_` | cannot be modified at all |
+| text / hashed / 2dsphere keys | not ordered fields; "direction" does not apply |
+
+Which leaves exactly one target: a **compound unique index whose direction
+pattern cannot serve a sort the workload performs**. Whether that set is large
+enough to matter on real fleets is a question the engine can now answer — a
+`REORDER` proposal is the count — and it was the first thing #127 asked for.
+
+**What "cannot serve" means precisely.** Not "the key list differs". A field
+under an EQUALITY predicate is pinned to one value, so the index's direction
+there constrains nothing: measured on mongod 8.2, `{a:1,b:1,c:1}` serves
+`find({a:1}).sort({b:-1,c:-1})` straight from the index (equality pins `a`, and
+the rest is a full inversion, which is a backward scan) and does NOT serve
+`find({}).sort({a:1,b:-1})` (a partial inversion, which no single scan direction
+produces). `analysis/reorder.ts` walks the ESR order, takes only the positions
+that carry an ordering requirement, and asks whether the index matches them
+identically or inverts them entirely.
+
+**Why it is not free, and what each cost bought:**
+
+- **A hinted index is a HARD VETO, not a scoring penalty.** `.hint("a_1_b_1")`
+  against an index that is now `a_1_b_-1` is an ERROR, not a slower query — and
+  the default index NAME encodes the directions, so a hint breaks by name as
+  surely as by key pattern. Nothing downstream would catch it: the post-build
+  watch measures WRITE latency, and the broken queries would already have
+  stopped running. The signal is the profiler's (`collectHintedIndexes`), so
+  absence is not proof — it only ever protects.
+- **Build before drop, never the reverse.** Both indexes enforce the constraint
+  while both exist, so there is no instant without it. Dropping first would open
+  one, and a duplicate written in that window makes the rebuild fail and leaves
+  the collection with no constraint at all. The existing create → watch →
+  graduate → retire sequence already works this way; this feature is never
+  allowed a shortcut through it.
+- **Every option is carried over verbatim** — `unique`, `partialFilterExpression`,
+  `sparse`, `collation` — and they travel ON THE ROW from proposal time rather
+  than being re-read at build time, when the original may already have been
+  changed by somebody else. A build with no options recorded is refused rather
+  than attempted.
+- **A flip that would break a shape the index serves TODAY is refused.** Nothing
+  measures that afterwards, for the same reason the hint veto exists, so which
+  pattern to keep becomes a judgement about the workload rather than a free
+  improvement — and the engine does not make it. It reports an advisory instead.
+
+**How the protected index is finally dropped**, which is the part that had to be
+opened up without widening anything. `isNeverDrop` is untouched and
+`preflightDrop` still refuses a protected index on sight — unless the row NAMES
+the index that replaced it. That claim is then checked against LIVE state at the
+moment of the drop: same fields in the same order, only directions differing,
+every option identical, present and not hidden. If the replacement was itself
+dropped, hidden or rebuilt differently in the meantime, the drop is refused and
+the original stays. The exemption is therefore tied to a specific replacement
+rather than to a class of rows, and it cannot leak into the ordinary redundancy
+path.
+
+**Approval-only, whatever the auto-apply threshold says.** Not because the
+guarantee is in doubt — it is provable, and proved — but because a change to a
+constraint-bearing index is a different felt risk from adding one, and the
+person who answers for that database is entitled to look at it. Enforced in
+`jobs/apply.ts` alongside the advisory exclusion, rather than by scoring it low,
+so a threshold set to 0 cannot reach it.
+
+**A silence this closed on the way.** A protected index whose directions did not
+match used to produce NOTHING: `sortOrderAdvisories` excluded it from being a
+blocker, and `recommendCreates` suppresses the create whenever an index covers
+the fields, with no such exclusion. Not a create, not an advisory — the engine
+had a finding and said nothing about it, forever. Advisories now include
+protected indexes, and are skipped only where a re-order proposes doing it
+properly.
 
 ### 6.6 Which collections earn create-side analysis
 
