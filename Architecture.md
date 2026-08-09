@@ -75,7 +75,7 @@ Do **not** compete on auto-create on Atlas. Compete on safe cleanup everywhere.
 | Charts (web) | **TanStack Charts** (pre-1.0, wrapped) | the latency line charts; replaced recharts (§14.8) |
 | Job queue | **graphile-worker** | Postgres-backed jobs (no Redis) |
 | Crypto | **@noble/ciphers** | envelope encryption for secrets |
-| Metrics | **OpenTelemetry** (`@opentelemetry/sdk-metrics` + Prometheus exporter, wired once in `packages/metrics`) | api, worker and web each scraped on their own port (§15.1); alerts ship with the chart (§15.2) |
+| Metrics | **OpenTelemetry** (`@opentelemetry/sdk-metrics` + Prometheus exporter, wired once in `packages/metrics`) | api, worker and web each scraped on their own port (§15.2); alerts ship with the chart (§15.3) |
 | Container | **Docker** | separate api/web images, compose for dev |
 
 Postgres stores **our** state. The databases we manage are the customers'
@@ -139,8 +139,8 @@ packages/
   contracts/    oRPC contracts + zod 4 schemas (shared types api ↔ web ↔ agent)
   auth/         better-auth config (GitHub + email/password + organizations)
   config/       shared tsconfig + Biome config
-  metrics/      OpenTelemetry provider + scrape endpoint (§15.1); instruments stay in the apps
-  errors/       what is stripped from an event before it leaves (§15.3); pure, no SDK dependency
+  metrics/      OpenTelemetry provider + scrape endpoint (§15.2); instruments stay in the apps
+  errors/       what is stripped from an event before it leaves (§15.4); pure, no SDK dependency
 ```
 
 `packages/core` holds all dangerous logic as **pure functions**:
@@ -1406,7 +1406,7 @@ would re-run a landed pass.
 
 A pass that **fails permanently** announces itself too. `job:failed` fires on
 every attempt, so what is reported is the last one — the dead-letter transition,
-one event per task rather than one per retry (§15.3). Every task, not only the
+one event per task rather than one per retry (§15.4). Every task, not only the
 per-cluster ones that email their owners: `retention`, `digest` and the
 `schedule*` dispatchers have nobody to mail, so before that they were the
 failures with no audience at all.
@@ -1775,7 +1775,7 @@ compiler resolves per build environment:
 | fetch | plain | `instrumentedFetch`, imported *inside* the branch |
 
 That last one is not fussiness. `lib/metrics` installs an OpenTelemetry provider
-at import time (§15.1), so a top-level import would leave the SDK in the client
+at import time (§15.2), so a top-level import would leave the SDK in the client
 graph for tree-shaking to argue about; importing it inside the server branch
 means the client build deletes the branch and the import with it. The built
 bundle is checked for it.
@@ -2209,7 +2209,118 @@ SIGTERM until the runtime SIGKILLs.
   container: the web server answers `/api` itself (§14.5), so `localhost:3000`
   is one origin without one.
 
-### 15.1 Metrics
+### 15.1 Configuration — one schema per process, validated at boot
+
+Every process validates its whole environment before it serves anything, against
+a schema rather than against twenty-eight readers that each decided for
+themselves what a bad value meant. The old `env.ts` was a set of readers with
+deliberately different failure modes: `requiredEnv` threw at import time in
+`auth/index.ts` and at request time everywhere else, `positiveEnv(name, fallback)`
+read `AUTH_RATE_LIMIT_MAX=2O` (letter O) as 20, and `trustProxySetting()` returned
+`false` for anything it did not recognise — so a garbled CIDR list disabled
+per-client rate limiting rather than refusing to boot.
+
+**One rule, everywhere: absent is fine, malformed is fatal.** An unset optional
+knob still takes its default, which is the half of the old behaviour worth
+keeping; a value that is present and wrong is a boot failure that names the
+variable, says what it expected, and prints what arrived — unless the variable
+holds a secret, in which case it is named and never printed.
+
+#### Three schemas, because the three processes are given different things
+
+`apps/api/src/config/schema.ts` layers them, and the layering is not a
+convenience — it is what the deployment already does.
+
+| Process | Adds | Because |
+|---|---|---|
+| `migrate` | `DATABASE_URL`, `LOG_LEVEL`, `SENTRY_*`, `NODE_ENV` | The Helm pre-install hook gives that Job `DATABASE_URL` and nothing else, so a schema demanding more would fail every install |
+| `worker` | `MASTER_KEY`, `MASTER_KEY_VERSION`, the cluster-dialling guards, `SMTP_*`, `METRICS_*`, plans, `WORKER_CONCURRENCY` | It unseals stored credentials to reach a customer's cluster |
+| `api` | `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `WEB_ORIGIN`, `API_PORT`, the rate limits, `SIGNUP_MODE`, `TRUST_PROXY`, `RUN_WORKER` | Only the api serves HTTP and auth. The chart's worker Deployment sets none of them |
+
+`MASTER_KEY` on the worker is the one that changed behaviour. A worker booted
+without it used to start cleanly and fail at the **first job that opened a
+cluster** — a decrypt error inside `jobs/cluster-connection.ts`, hours after the
+deploy that caused it. `MASTER_KEY_VERSION` is cross-checked against the keys
+actually present: bumping it to 2 without supplying `MASTER_KEY_V2` seals every
+new row with a key the deployment does not have, which is the rotation's one
+unrecoverable mistake (§10.4).
+
+Validation happens in a side-effect module imported first by the entrypoint
+(`src/env.api.ts`, `src/env.worker.ts`), not in a call inside `bootstrap()`:
+every import of an entrypoint is evaluated before the first statement of its
+body, and `auth/index.ts` asks for its values while it is being imported. A
+misconfiguration prints its report and exits 1 rather than unwinding as an
+unhandled throw — the stack of a config error says only that the config was
+loaded, and it is what an operator reading a `CrashLoopBackOff` scrolls past.
+
+#### What refuses now that used to be accepted
+
+- A truthy-looking flag. `REQUIRE_OWNER_2FA=1` used to read as OFF, silently
+  disabling a second factor on the accounts that can flip a customer's cluster
+  live. Every producer in the repo writes `true` or `false`, so `1` is a mistake.
+- A `TRUST_PROXY` that is none of the three dialects, or a list with one bad
+  range. Both used to mean "nothing in front", and the deployment served on with
+  one shared rate-limit bucket (§10.5).
+- A `MASTER_KEY` that is not 32 bytes of base64. `Buffer.from(x, "base64")` never
+  throws — it drops what it cannot read — so a truncated key produced a short one
+  that `xchacha20poly1305` rejected much later, with a message about a nonce.
+- Half-configured SMTP. A host with no credentials builds no transport, so the
+  deployment sent nothing while every invitation, reset and emailed two-factor
+  code reported success. Sending is still entirely optional: leaving `SMTP_HOST`
+  unset is how a deployment says so.
+- An unrecognised `SIGNUP_MODE`, `DEFAULT_ORG_PLAN` or `LOG_LEVEL`, each of which
+  used to fall back to a default that looked deliberate.
+
+#### The dashboard server's own schema, and the boundary it polices
+
+`apps/web/src/lib/env.ts` uses `@t3-oss/env-core` rather than a second
+hand-rolled schema, because the **split** is the interesting part here.
+`api-origin.ts` and `api-passthrough.ts` read `process.env` in modules that sit in
+the SSR graph, and nothing structural stopped one of those values being read from
+a module the client build also pulls in — a runtime address inlined into the
+bundle is what broke compose in #2. Every variable is declared `server`, so
+reading one in the browser throws by construction; a value the browser genuinely
+needs has to be declared under `client` with the `VITE_` prefix, which is public
+by definition. There are none, which is the point. The two build args in
+`apps/web/Dockerfile` that survived #2 (`VITE_API_URL`, `VITE_WEB_ORIGIN`) read
+by nothing are gone with it.
+
+One variable changed meaning there. The web server read `TRUST_PROXY === "true"`,
+but the chart hands this pod the same value it hands the api, and that is usually
+a CIDR list — so a configured proxy read as "no proxy", and the passthrough
+stripped `x-forwarded-for` from requests it forwarded to an api whose rate limits
+are counted by it. It reads the whole dialect now.
+
+#### The schema is the source of truth for the four homes
+
+A variable has four homes and nothing checked any of them: `.env.example`
+documents it, `docker-compose.yml` runs the dev stack on it, the integration and
+e2e suites spawn processes with it, and the Helm chart is what a deployment
+actually gets. The only thing that ever caught a missing one was a deployment
+failing.
+
+`apps/api/src/config/homes.test.ts` walks the schemas and holds all four to them,
+in both directions:
+
+- every **required** variable is named by the chart workload that runs that
+  process, by compose, and by `.env.example`;
+- every variable the chart, compose or `.env.example` sets is **known to a
+  schema** — which is what catches a typo (`REQUIRE_OWNER_2FA` misspelt in the
+  chart reads as "off" forever) and a leftover of something the code stopped
+  reading;
+- every declared variable is settable from at least one home, which is how
+  `RETENTION_DAYS`, `ALLOW_UNTESTED_MONGO_VERSION` and the two rate limits were
+  found to be reachable through nothing but `extraEnv`.
+
+It reads the chart as text and expands `{{ include }}` against `_helpers.tpl`
+itself, so the unit suite does not need `helm` installed. A define runs to the
+**last** `end` before the next one, not the first — `coreEnv` wraps
+`MASTER_KEY_VERSION` in an `if`, and stopping at that `end` silently credits the
+chart with none of the variables after it.
+
+---
+
+### 15.2 Metrics
 
 OpenTelemetry instruments, exported to Prometheus on a **second port** — 9464 by
 default, `METRICS_PORT`, opt-in via `METRICS_ENABLED`. All three workloads serve
@@ -2291,7 +2402,7 @@ Instrumentation is the vendor-neutral API, so exporting to an OTLP collector
 instead of a scrape endpoint is a change to `packages/metrics` alone. Pod CPU and
 memory come from the platform; nothing here duplicates them.
 
-### 15.2 Alerts
+### 15.3 Alerts
 
 The chart ships them (`metrics.prometheusRule`, off by default like the
 ServiceMonitor since both need the Operator CRDs), grouped by the question they
@@ -2322,7 +2433,7 @@ A rule with a typo installs cleanly and then never fires, which `helm lint` and
 `kubeconform` both accept, so CI renders the chart and runs `promtool check rules`
 over it.
 
-### 15.3 Errors
+### 15.4 Errors
 
 The metrics say how *often* something failed; an error says *what*. Sentry, from
 all three workloads, opt-in via `SENTRY_DSN` exactly as the scrape endpoint is
@@ -2331,7 +2442,7 @@ whoever installed the chart.** A self-hosted deployment reports to its own Sentr
 or to nothing; no DSN means `Sentry.init` is never called at all, rather than
 called with an undefined one.
 
-Sentry rather than a one-pane vendor because §15.1 already exists. The exporter
+Sentry rather than a one-pane vendor because §15.2 already exists. The exporter
 and the alert rules answer the timing questions, so a second measurement pipeline
 would answer them again somewhere the chart's alerts cannot see. Tracing,
 profiling, Sentry's own metrics and session replay are therefore all off; what is
@@ -2358,7 +2469,7 @@ Plus the SDK's `onUncaughtException` and `onUnhandledRejection` handlers in ever
 process, which cover the paths no filter and no job handler can see.
 
 **Only faults are reported, and only once.** A retry is not an event — the job
-counters in §15.1 already say how often jobs retry, and reporting each attempt
+counters in §15.2 already say how often jobs retry, and reporting each attempt
 turns one fault into five identical issues. A 429, a 413 and a 404 are the
 service working. So is an unreachable cluster, which is a handled condition
 (§7.4.1) the queue records as a *success*: paging on it would page us about a
