@@ -140,6 +140,7 @@ packages/
   auth/         better-auth config (GitHub + email/password + organizations)
   config/       shared tsconfig + Biome config
   metrics/      OpenTelemetry provider + scrape endpoint (§15.1); instruments stay in the apps
+  errors/       what is stripped from an event before it leaves (§15.3); pure, no SDK dependency
 ```
 
 `packages/core` holds all dangerous logic as **pure functions**:
@@ -1403,6 +1404,13 @@ LISTENs and streams them to the dashboard over SSE; §14.9 has the whole path.
 Emissions are best-effort on purpose: a lost nudge costs freshness, a thrown one
 would re-run a landed pass.
 
+A pass that **fails permanently** announces itself too. `job:failed` fires on
+every attempt, so what is reported is the last one — the dead-letter transition,
+one event per task rather than one per retry (§15.3). Every task, not only the
+per-cluster ones that email their owners: `retention`, `digest` and the
+`schedule*` dispatchers have nobody to mail, so before that they were the
+failures with no audience at all.
+
 ---
 
 ## 14. Web / dashboard (TanStack Start + Query + Form + Table + Charts + shadcn)
@@ -2313,6 +2321,130 @@ deploys it, because the obvious rule is wrong:
 A rule with a typo installs cleanly and then never fires, which `helm lint` and
 `kubeconform` both accept, so CI renders the chart and runs `promtool check rules`
 over it.
+
+### 15.3 Errors
+
+The metrics say how *often* something failed; an error says *what*. Sentry, from
+all three workloads, opt-in via `SENTRY_DSN` exactly as the scrape endpoint is
+opt-in via `METRICS_ENABLED` — and for a stronger reason. **The DSN belongs to
+whoever installed the chart.** A self-hosted deployment reports to its own Sentry
+or to nothing; no DSN means `Sentry.init` is never called at all, rather than
+called with an undefined one.
+
+Sentry rather than a one-pane vendor because §15.1 already exists. The exporter
+and the alert rules answer the timing questions, so a second measurement pipeline
+would answer them again somewhere the chart's alerts cannot see. Tracing,
+profiling, Sentry's own metrics and session replay are therefore all off; what is
+wired is error reporting and nothing else.
+
+**Two projects, split by deployable rather than by workload.** The api and the
+worker share one: they are one image, one release and one body of code —
+`jobs/`, `analysis/` and the drizzle layer are reachable from both, so a fault
+there is a single issue that a per-workload split would file twice — and
+`RUN_WORKER=true` settles it by making them one process, leaving no DSN such a
+split could correctly pick. A `service` tag tells them apart. The dashboard
+shares nothing with the api but the contract and has its own release, so it gets
+its own project. Every process reads a plain `SENTRY_DSN`; which project that is
+belongs to the deployment (`errorReporting.dsn` / `errorReporting.webDsn`, the
+second falling back to the first).
+
+| workload | reported |
+|---|---|
+| api | unhandled 500s from `AppExceptionFilter`, tagged with the request id Fastify already put in the log line and the response body |
+| worker | the dead-letter transition — one event per task that burned its last retry |
+| web | SSR failures, through `wrapFetchWithSentry` around the existing server entry |
+
+Plus the SDK's `onUncaughtException` and `onUnhandledRejection` handlers in every
+process, which cover the paths no filter and no job handler can see.
+
+**Only faults are reported, and only once.** A retry is not an event — the job
+counters in §15.1 already say how often jobs retry, and reporting each attempt
+turns one fault into five identical issues. A 429, a 413 and a 404 are the
+service working. So is an unreachable cluster, which is a handled condition
+(§7.4.1) the queue records as a *success*: paging on it would page us about a
+customer's firewall. This is why the SDK's `@SentryExceptionCaptured()` decorator
+is deliberately **not** used — its own filter stands down for `HttpException` and
+nothing else, so it would report every one of those as an unhandled fault.
+
+#### What is stripped, and why a field list is not enough
+
+The MongoDB driver puts the connection string in the **message** of what it
+throws: `MongoServerSelectionError` names the hosts it could not reach, and an
+auth failure can carry the whole URI. Redacting request headers therefore does
+not touch it — it arrives inside `exception.value`, where no header rule looks.
+
+`packages/errors` is a pure function, unit-tested without a DSN, a network or an
+SDK, for the same reason the analysis engine is. It walks the **entire event**
+rather than a list of known fields, because a field list is correct until the SDK
+adds a field and the way it fails is silent. It removes:
+
+- MongoDB and Postgres URIs whole, hosts included — a replica set's member list
+  is the customer's infrastructure and `+srv` resolves to it, so the hostname is
+  as much theirs to keep as the password is
+- the credentials of any other URI, keeping the scheme so the message still says
+  what kind of thing failed
+- keys named like secrets, a superset of the Fastify logger's redact list
+- the same secrets encoded **inside a JSON string**, where key matching cannot
+  see them: `password` in `{"email":…,"password":…}` is not a key of anything,
+  it is characters in the middle of a scalar
+
+#### `sendDefaultPii: false` is not what its name promises
+
+This was learned by measurement rather than by reading, which is why the wiring
+was exercised against a running stack instead of signed off from unit tests.
+With it set, a real 500 on `/api/auth/sign-in/email` — postgres stopped, so
+better-auth's own handler threw — arrived at a collector carrying `request.data`:
+the sign-in body, password included.
+
+In SDK 10.69 the body, stack locals and database payloads are governed by
+`dataCollection`, whose defaults collect all three. Each is a route the string
+scrubber cannot see:
+
+- **`httpBodies`** — `POST /clusters` carries a customer's connection string in
+  its body, and a sign-in carries a password
+- **`stackFrameVariables`** — the locals of a collect frame hold the *decrypted*
+  string; sealed at rest (§10.3) is no defence inside a stack frame
+- **`databaseQueryData`** — every job selects the clusters table, and
+  `sealed_dek` / `sealed_data` are columns on it
+
+All are turned off, and the request body is **also** dropped whole in
+`beforeSend`, because setting `httpBodies: []` did not stop it arriving — measured
+twice. The option is kept because it is the documented control and should one day
+work; the scrub is what actually holds.
+
+#### better-auth answers its own failures
+
+Its api layer catches everything a route throws, logs `# SERVER_ERROR` and
+returns the 500 itself, so nothing propagates to `AppExceptionFilter` — which
+left the most security-sensitive surface in the product reporting nothing. It is
+reported from the Fastify mount instead, the seam that already reads the status.
+That costs the stack: better-auth keeps the original error and its
+`onAPIError.onError` hook would hand it over, but that option is absent from
+1.6.24's type declarations, and a cast a minor upgrade can invalidate silently is
+the worse trade. Status, method and route separate "the database is gone" from
+"one route is broken", and the process log still carries the cause beside the
+same request id.
+
+#### Initialisation order
+
+The SDK instruments modules as they are required, so anything imported before it
+is invisible to it. `main.ts` and `worker.ts` each begin with a side-effect
+import (`instrument.api.ts` / `instrument.worker.ts`) — **two entrypoints, two
+inits**, and the worker is the one that would be silently missed, which is the
+workload the whole feature exists for. `RUN_WORKER` is read directly there rather
+than through `jobs/runner.ts`, because importing that module would pull
+graphile-worker and pg in ahead of `Sentry.init` — precisely what being the first
+import prevents.
+
+The dashboard initialises from **inside its module graph** rather than through
+the documented `--import instrument.server.mjs` preload. `apps/web/Dockerfile`
+ships `.output` alone, and what lands in `.output/server/node_modules` is what
+nitro traced from that graph; a preload file copied in beside it is not part of
+it, so nothing would have pulled the SDK in for its bare import to resolve
+against. The in-graph import is what puts it there — an ordering trap worth
+naming, because the preload would work right up until that import is removed.
+What it costs is patching before the first require, which buys distributed
+tracing, and tracing is off.
 
 ---
 
