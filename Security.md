@@ -123,8 +123,8 @@ the built assets, and no `Cross-Origin-Resource-Policy` or
 `public/` and the assets from a static handler that answers *before* the server
 entry, so nitro's `routeRules` is the only seam that reaches them.
 
-Six rule ids are listed, and only three of those are risk decisions — `style-src
-'unsafe-inline'`, `Cross-Origin-Embedder-Policy`, and a reset token in a URL. Two are verified
+Five rule ids are listed, and only two of those are risk decisions —
+`Cross-Origin-Embedder-Policy` and a reset token in a URL. Two are verified
 non-findings: "private IP disclosure" matches the literal `10.0.0.0/8` inside the
 `TRUST_PROXY` validation message, and the `sessionStorage` alert is TanStack
 Router's reload guard. The last is there because **zap-baseline counts an
@@ -187,7 +187,8 @@ which makes it a header that looks like a policy and is not.
 ```
 default-src 'none';
 script-src 'self' 'nonce-<128 bits, per response>';
-style-src 'self' 'unsafe-inline';
+style-src 'self' 'nonce-<same>' 'sha256-<sonner>' 'sha256-<radix select>';
+style-src-attr 'unsafe-inline';
 img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self';
 frame-ancestors 'none'; base-uri 'none'; object-src 'none'
 ```
@@ -214,17 +215,32 @@ be right too.
 server-side only and the browser bundle contains no Sentry to dial an ingest
 host.
 
-**`style-src 'unsafe-inline'` is the one relaxation, and it is a decision.**
-`sonner` injects its CSS at import time through a style element with no nonce
-option, and `react-remove-scroll-bar` — under every Radix dialog — writes the
-measured scrollbar width into a rule, so its content is not the same twice and
-cannot be hashed either. What makes it acceptable here rather than in general is
-the rest of the policy: injected CSS attacks work by *fetching* — an attribute
-selector asking for a background image per character, a font per glyph — and with
-`default-src 'none'` and `img-src`, `font-src` and `connect-src` all `'self'`,
-there is nowhere to send what it reads. `script-src`, which is the directive the
-header exists for, keeps its nonce and carries no unsafe token at all. ZAP
-reports it as `10055`, listed with that reason and the condition that retires it.
+**`style-src` carries no `'unsafe-inline'` either.** Three dependencies write
+style *elements* from JavaScript, and each is allowed by name rather than by
+opening the directive:
+
+| | how it is covered |
+|---|---|
+| `react-remove-scroll-bar` (under every Radix dialog) | asks `get-nonce` for a nonce, and gets this response's. Its rule carries the **measured** scrollbar width, so a hash could never cover it |
+| `sonner` | content hash. Injects at import time and takes no nonce |
+| `@radix-ui/react-select` viewport rule | content hash. It *does* take a `nonce` prop, but reaching it means forking the vendored `components/ui/select.tsx` that the next `shadcn add` undoes |
+
+The nonce reaches `get-nonce` without being written into the page. It is read off
+the document's own script tag: browsers hide a nonce from **attribute** reads —
+`getAttribute("nonce")` returns `""`, measured — precisely so injected markup
+cannot read one and reuse it, while the `.nonce` property still answers to script
+that is already running and has therefore already satisfied `script-src`.
+
+Both hashes are constants of the installed version, and **a unit test recomputes
+them from `node_modules`**. An upgrade that changes one byte is a red test naming
+the constant to update, not a toast that quietly loses its styling.
+
+`'unsafe-inline'` survives in exactly one place, `style-src-attr`, which React's
+server-rendered `style={{…}}` requires — that is how the virtualized tables
+position their rows. A style attribute carries no selector, so it cannot do the
+reading that makes injected CSS worth having, and ZAP does not report it: both
+spellings were scanned, and `style-src 'unsafe-inline'` is `10055` while
+`style-src-attr 'unsafe-inline'` is a PASS.
 
 **How it is checked.** The e2e suite's `test` carries a fixture that fails any
 test in which the browser refused *anything* — so the policy is exercised against
