@@ -49,16 +49,40 @@ proposed fix is `drizzle-kit@0.18.1` — thirteen minor versions backwards, whic
 would trade a dev-server advisory nothing here exposes for a migration tool that
 cannot read the current schema.
 
-### The ZAP scan is passive, on purpose
+### The ZAP scan is passive, and it is signed in
 
-The baseline scan spiders and reads; it does not attack. That is not timidity —
-an active scan against this app would submit forms as an authenticated owner, and
-the things it would find its way to are *connect a cluster* and *apply a
-recommendation*. Deciding to run one is deciding what it is allowed to touch.
+The baseline scan spiders and reads; it does not inject a payload. Deciding to run
+an *active* scan is deciding what it may submit as an owner — *connect a cluster*,
+*apply a recommendation* — and that is a separate decision.
 
 It targets the **dashboard's** port rather than the api's, because the dashboard
 answers `/api` itself, so one origin covers documents, assets and the api alike —
 the shape a browser sees in production, minus the proxy.
+
+**It signs in, and that took two things.** The job signs up over the api and
+creates an organization, then hands ZAP the session through
+`ZAP_AUTH_HEADER=Cookie`. `SIGNUP_MODE` is left alone: invite-only is the default
+and the first account always bootstraps an install, so a fresh database lets this
+through on the posture a real deployment runs. Without the organization the
+dashboard draws a create-org screen and nothing below it.
+
+The second thing is less obvious. **The dashboard's pages contain no `href` at
+all** — measured on the built output, signed in and signed out, zero in both,
+because TanStack Router navigates on the client. A link-following spider could
+never have found a route however well authenticated, which is why the first runs
+scanned thirteen URLs and none of them the product. `-j` puts a real browser on
+it, and the crawl went from **13 URLs to 87**, reaching `/app/clusters/new`,
+`/app/settings`, `/app/settings/account` and `/app/settings/organizations`.
+
+No cluster is connected, which bounds what the browser can reach: there is nothing
+to disconnect or drop, and deleting the organization needs its name typed into a
+confirm dialog.
+
+Signing in added exactly one alert, and it is benign: **information in browser
+`sessionStorage`**. No code of ours writes there; the only write in the bundle is
+TanStack Router's reload guard, keyed `tanstack_router_reload:<error message>`,
+which stops a reload loop when a chunk fails to load. An asset-load error, not a
+tenant's data.
 
 `fail_action` is on. A scan that cannot fail is a report nobody is obliged to
 read, and [`.zap/rules.tsv`](https://github.com/FullmetalBober/Indexterity/blob/dev/.zap/rules.tsv)
@@ -72,13 +96,18 @@ the built assets, and no `Cross-Origin-Resource-Policy` or
 entry, so nitro's `routeRules` is the only seam that reaches them.
 
 Six rule ids are listed, and only three of those are risk decisions — the deferred
-CSP, `Cross-Origin-Embedder-Policy`, and a reset token in a URL. One is a false
-positive verified in the built bundle: "private IP disclosure" matches the literal
-`10.0.0.0/8` inside the `TRUST_PROXY` validation message. The last two are there
-because **zap-baseline counts an informational alert as a warning unless it is
-listed** — `10109` is about the scanner rather than the app, and `10049` fires
-*because* the cache headers are right, reporting every `no-store` response as
-"non-storable" and every content-hashed asset as "cacheable".
+CSP, `Cross-Origin-Embedder-Policy`, and a reset token in a URL. Two are verified
+non-findings: "private IP disclosure" matches the literal `10.0.0.0/8` inside the
+`TRUST_PROXY` validation message, and the `sessionStorage` alert is TanStack
+Router's reload guard. The last is there because **zap-baseline counts an
+informational alert as a warning unless it is listed** — `10049` fires *because*
+the cache headers are right, reporting every `no-store` response as "non-storable"
+and every content-hashed asset as "cacheable".
+
+An entry that stops firing is deleted rather than left to be believed, which is the
+rule `audit-gate.mjs` enforces for advisories. `10109`, "Modern Web Application",
+was listed until the scan gained a browser spider: ZAP had been observing that it
+could not crawl a JavaScript app, and now it can.
 
 The length of that file is therefore not a measure of debt, and its header says so.
 

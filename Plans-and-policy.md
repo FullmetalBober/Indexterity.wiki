@@ -186,10 +186,18 @@ that fix and are sitting on `FREE`. List them:
 
     node apps/api/dist/set-plan.js --backfill SELF_HOSTED
 
-Nothing changes until you add `--apply`. It moves only organizations whose plan
-was never chosen deliberately — no `set-plan.js` run, no webhook, no billing
-subscription attached — so the same command is safe to hand a hosted operator: a
-paying customer's org is skipped by construction.
+Nothing changes until you add `--apply`. It moves only organizations that are
+**on `FREE`** — the plan the database default used to impose — and whose plan was
+never chosen deliberately: no `set-plan.js` run, no webhook, no billing
+subscription attached. So it can raise a plan and never lower one, and the same
+command is safe to hand a hosted operator: a paying customer's org is skipped by
+construction.
+
+The `FREE` guard is there because "nobody ever chose this" is not quite what a
+null timestamp means. Anything that writes the column without also writing
+`plan_updated_at` — an integration test, a hand-run `UPDATE` — looks identical to
+an untouched organization, and without that guard a `SCALE` org would have been
+silently *downgraded* by a command called backfill.
 
 ### No payment provider is wired, on purpose
 
