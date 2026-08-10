@@ -2676,7 +2676,7 @@ tracing, and tracing is off.
     from the editor's Tailwind integration and nothing else: Biome has no rule for
     it (`useSortedClasses` is about class *order*), and Tailwind v4 ships no lint
     binary. So it was observable while typing and unenforceable in CI, which is a
-    standard that decays. `scripts/lint-tailwind.mjs` runs inside `npm run lint`
+    standard that decays. `scripts/lint-tailwind.ts` runs inside `npm run lint`
     and fails the build on an arbitrary value that has a canonical utility. It is
     deliberately narrow — the spacing scale, pixel widths, and the fraction
     percentages, where a value maps to one utility and only one. It says nothing

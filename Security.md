@@ -9,7 +9,7 @@ ones that say "no" say why rather than being left out.
 
 | Check | What it answers | Where |
 |---|---|---|
-| **`npm run audit:gate`** | is there a high or critical advisory *reachable from something we ship* | [`scripts/audit-gate.mjs`](https://github.com/FullmetalBober/Indexterity/blob/dev/scripts/audit-gate.mjs) |
+| **`npm run audit:gate`** | is there a high or critical advisory *reachable from something we ship* | [`scripts/audit-gate.ts`](https://github.com/FullmetalBober/Indexterity/blob/dev/scripts/audit-gate.ts) |
 | **OWASP ZAP baseline** | does the origin a browser gets return what it should — headers, cookie flags, information leakage | the `zap` job in `.github/workflows/ci.yml` |
 | **Chart install into Kind** | does the release actually install, and do the alert expressions parse | the `chart` job |
 | **The three test suites** | the controls below, individually — the SSRF categories, the signup gate, the scrubber, the provisioned role's privileges, cross-tenant reads returning 404 | `npm run test`, `test:int`, `test:e2e` |
@@ -37,17 +37,45 @@ advisory has been fixed *also* fails — a note claiming a risk is being carried
 when it is not gets read as still true, so removing it is enforced rather than
 hoped for.
 
-Carried today:
-
-| Advisory | Severity | Why it is carried |
-|---|---|---|
-| [`GHSA-c96f-x56v-gq3h`](https://github.com/advisories/GHSA-c96f-x56v-gq3h) `find-my-way` | high | The denial of service needs HTTP/2 CONTINUATION frames. The api's `FastifyAdapter` never sets `http2`, so every listener it opens speaks HTTP/1.1; the ingress terminates HTTP/2 and speaks 1.1 to the pod. Retired when `@nestjs/platform-fastify` ships `find-my-way` > 9.6.0. |
+**Carried today: none**, and that is the intended resting state rather than a
+sign nobody has filled the list in. It held exactly one entry —
+[`GHSA-c96f-x56v-gq3h`](https://github.com/advisories/GHSA-c96f-x56v-gq3h) in
+`find-my-way`, a denial of service needing HTTP/2 CONTINUATION frames that the
+api's `FastifyAdapter` cannot receive because it never sets `http2` — until
+`@nestjs/platform-fastify@11.1.29` shipped `find-my-way` 9.7.0. That was the
+written `until`, and the gate failed on the stale entry rather than carrying a
+note about a risk that no longer existed.
 
 Reported and not enforced, because it is a build tool: `GHSA-67mh-4wv8-2f99`
 (esbuild's dev server, reached only through `drizzle-kit`, moderate). npm's
 proposed fix is `drizzle-kit@0.18.1` — thirteen minor versions backwards, which
 would trade a dev-server advisory nothing here exposes for a migration tool that
 cannot read the current schema.
+
+### The gate is checked the same way the app is
+
+A gate's real failure mode is not a wrong answer but an empty one. `audit-gate.ts`
+reads two external schemas by hand — the lockfile's `packages` map, and
+`npm audit --json`, whose report is versioned (`auditReportVersion: 2`) and will
+move — and a wrong field name in either does not throw. It produces no advisories,
+and a green build that checked nothing.
+
+Three things stand between that and a false pass, and all three run on every
+invocation:
+
+- **The script is TypeScript, and `npm run typecheck` reads it.** Until #136 the
+  repo's scripts were the only source files no check read at all. Renaming
+  `via.url` to `via.uri` is now a compile error rather than a silent empty list.
+- **Both parses are held to a fixture.** The reachability walk and the report
+  parse are pure functions, run against a synthetic lockfile carrying one instance
+  of every shape they must understand — a workspace link, a nested
+  `node_modules` shadow, an `optionalDependencies` edge, a dependency cycle, and a
+  dev-only subtree that must *not* be reached — and against a synthetic report.
+  A break exits 2, distinct from the 1 that means "found an advisory".
+- **npm's own totals are cross-checked.** `auditReportVersion` must be the 2 the
+  parse was written against, and `metadata.vulnerabilities.total` must equal the
+  number of entries actually read. The schema moving under us fails loudly instead
+  of reading as a clean tree.
 
 ### The ZAP scan is passive, and it is signed in
 
@@ -105,7 +133,7 @@ the cache headers are right, reporting every `no-store` response as "non-storabl
 and every content-hashed asset as "cacheable".
 
 An entry that stops firing is deleted rather than left to be believed, which is the
-rule `audit-gate.mjs` enforces for advisories. `10109`, "Modern Web Application",
+rule `audit-gate.ts` enforces for advisories. `10109`, "Modern Web Application",
 was listed until the scan gained a browser spider: ZAP had been observing that it
 could not crawl a JavaScript app, and now it can.
 
