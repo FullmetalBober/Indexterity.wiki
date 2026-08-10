@@ -123,8 +123,8 @@ the built assets, and no `Cross-Origin-Resource-Policy` or
 `public/` and the assets from a static handler that answers *before* the server
 entry, so nitro's `routeRules` is the only seam that reaches them.
 
-Six rule ids are listed, and only three of those are risk decisions — the deferred
-CSP, `Cross-Origin-Embedder-Policy`, and a reset token in a URL. Two are verified
+Six rule ids are listed, and only three of those are risk decisions — `style-src
+'unsafe-inline'`, `Cross-Origin-Embedder-Policy`, and a reset token in a URL. Two are verified
 non-findings: "private IP disclosure" matches the literal `10.0.0.0/8` inside the
 `TRUST_PROXY` validation message, and the `sessionStorage` alert is TanStack
 Router's reload guard. The last is there because **zap-baseline counts an
@@ -165,7 +165,7 @@ api and refused with **402** rather than 403, because the caller is an owner and
 
 | Header | Api | Dashboard |
 |---|---|---|
-| `Content-Security-Policy` | `default-src 'none'; frame-ancestors 'none'; base-uri 'none'` — true, not aspirational: it serves no documents | **not yet** ([#134](https://github.com/FullmetalBober/Indexterity/issues/134)) |
+| `Content-Security-Policy` | `default-src 'none'; frame-ancestors 'none'; base-uri 'none'` — true, not aspirational: it serves no documents | `default-src 'none'` and a **per-response nonce** on `script-src` (below) |
 | `X-Content-Type-Options` | `nosniff` | `nosniff` |
 | `X-Frame-Options` | `DENY` | `DENY` |
 | `Referrer-Policy` | `no-referrer` | `strict-origin-when-cross-origin` |
@@ -182,12 +182,55 @@ tests.
 process reached over plain HTTP inside the cluster it is ignored by every browser,
 which makes it a header that looks like a policy and is not.
 
-**The dashboard's CSP is the one gap in this table.** It is [#134](https://github.com/FullmetalBober/Indexterity/issues/134),
-and the ZAP rule for it is `IGNORE`d with that number rather than passing quietly.
-TanStack Start streams an inline hydration script per response, so a `script-src`
-without a per-response nonce blocks it — and a dashboard that renders and then
-never becomes interactive is a worse failure than the one the header prevents,
-because it reads as a slow page.
+#### The dashboard's CSP
+
+```
+default-src 'none';
+script-src 'self' 'nonce-<128 bits, per response>';
+style-src 'self' 'unsafe-inline';
+img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self';
+frame-ancestors 'none'; base-uri 'none'; object-src 'none'
+```
+
+It was the last header to arrive because it is the only one here that breaks the
+app **silently**. TanStack Start emits inline scripts per response — the router's
+dehydrated payload, and the buffered block carrying what resolved after the shell
+— and a `script-src` that refuses them leaves a page that renders and then never
+becomes interactive, which reads as a slow dashboard rather than a broken one.
+
+The framework has the seam: `router.options.ssr.nonce`. The server entry mints
+128 bits per response, gives it to the router and names it in the header built
+from the same value, so the two cannot drift. Every script in the response
+carries it — the module entry and the landing page's JSON-LD block included.
+
+**Not `'strict-dynamic'`**: it makes browsers ignore `'self'`, and the
+`<link rel=modulepreload>` tags have no nonce to inherit trust from. `'self'`
+cannot be turned into a script by getting the api to echo JSON back at a
+`<script src>`, because `nosniff` is sent on every response and the type has to
+be right too.
+
+**`connect-src` is `'self'` and that is the whole of it.** The web server answers
+`/api` itself, so the api and the SSE stream are same-origin; error reporting is
+server-side only and the browser bundle contains no Sentry to dial an ingest
+host.
+
+**`style-src 'unsafe-inline'` is the one relaxation, and it is a decision.**
+`sonner` injects its CSS at import time through a style element with no nonce
+option, and `react-remove-scroll-bar` — under every Radix dialog — writes the
+measured scrollbar width into a rule, so its content is not the same twice and
+cannot be hashed either. What makes it acceptable here rather than in general is
+the rest of the policy: injected CSS attacks work by *fetching* — an attribute
+selector asking for a background image per character, a font per glyph — and with
+`default-src 'none'` and `img-src`, `font-src` and `connect-src` all `'self'`,
+there is nowhere to send what it reads. `script-src`, which is the directive the
+header exists for, keeps its nonce and carries no unsafe token at all. ZAP
+reports it as `10055`, listed with that reason and the condition that retires it.
+
+**How it is checked.** The e2e suite's `test` carries a fixture that fails any
+test in which the browser refused *anything* — so the policy is exercised against
+every page the suite touches, in a real browser, rather than asserted as a
+string. That is what a header test cannot do: a nonce that no longer matches the
+scripts produces a perfectly well-formed policy and a dead page.
 
 **CSRF** is origin-checked rather than token-based: better-auth verifies `Origin`
 against `trustedOrigins`, and the session cookie is `SameSite=Lax`. The two
@@ -285,7 +328,6 @@ error report names a bad secret variable without printing what was in it.
 
 - **A full active ZAP scan.** It would submit forms as an owner. What it is
   allowed to touch has to be decided first.
-- **A CSP on the dashboard.** [#134](https://github.com/FullmetalBober/Indexterity/issues/134).
 - **KMS/Vault custodian.** The `KeyProvider` interface is the seam; the
   implementation waits for a deployment that needs it.
 - **Subresource integrity.** Every asset is same-origin and content-hashed; SRI
