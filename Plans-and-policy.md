@@ -165,6 +165,32 @@ neither does this. Shipping self-hosters the hosted free tier would restrict
 them further than the licence they are complying with, on hardware they pay for
 themselves.
 
+### Which plan a new organization lands on
+
+`DEFAULT_ORG_PLAN`, validated against the plan list at boot, stamped onto the row
+by the organization-create hook. The chart sets it to `SELF_HOSTED`; a deployment
+that says nothing gets `FREE`, because a process that has not been told where it
+runs should offer the least.
+
+`organizations.plan` deliberately has **no database default**. It had one —
+`FREE` — and for a release that default was the decision rather than a fallback:
+the create hook wrote no plan, so every self-hosted install ran on the hosted free
+tier (three seats, no unattended apply, ninety days) while the chart asked for
+`SELF_HOSTED` and the variable reached the container and stopped
+([#132](https://github.com/FullmetalBober/Indexterity/issues/132)). A column that
+cannot fall back is what makes a path that forgets fail at the insert instead of
+silently choosing the most restrictive plan.
+
+**Upgrading an install that has been running a while?** Its organizations predate
+that fix and are sitting on `FREE`. List them:
+
+    node apps/api/dist/set-plan.js --backfill SELF_HOSTED
+
+Nothing changes until you add `--apply`. It moves only organizations whose plan
+was never chosen deliberately — no `set-plan.js` run, no webhook, no billing
+subscription attached — so the same command is safe to hand a hosted operator: a
+paying customer's org is skipped by construction.
+
 ### No payment provider is wired, on purpose
 
 Plans are set with `node apps/api/dist/set-plan.js <org> <PLAN> [note]` — enough

@@ -1,0 +1,237 @@
+A security review of what is here, what is checked automatically, and what is
+deliberately not done. Written against **OWASP ASVS 5.0 Level 2** — the level for
+an application that holds other people's credentials, which this one does.
+
+Not a compliance document. Every row below is a link to code or a reason, and the
+ones that say "no" say why rather than being left out.
+
+## What CI checks on every pull request
+
+| Check | What it answers | Where |
+|---|---|---|
+| **`npm run audit:gate`** | is there a high or critical advisory *reachable from something we ship* | [`scripts/audit-gate.mjs`](https://github.com/FullmetalBober/Indexterity/blob/dev/scripts/audit-gate.mjs) |
+| **OWASP ZAP baseline** | does the origin a browser gets return what it should — headers, cookie flags, information leakage | the `zap` job in `.github/workflows/ci.yml` |
+| **Chart install into Kind** | does the release actually install, and do the alert expressions parse | the `chart` job |
+| **The three test suites** | the controls below, individually — the SSRF categories, the signup gate, the scrubber, the provisioned role's privileges, cross-tenant reads returning 404 | `npm run test`, `test:int`, `test:e2e` |
+
+### The audit gate is not `npm audit`
+
+A bare `npm audit` in CI is a gate nobody can pass. It counts a dev-server
+advisory in the bundled esbuild inside `drizzle-kit` the same as a hole in the
+HTTP router, so the honest response to a red build becomes "stop reading it".
+
+The gate walks the lockfile from each workspace's `dependencies` — never its
+`devDependencies` — through node resolution, and fails only on **high or critical
+advisories inside that set**. Of 1220 packages in the tree, 551 are reachable that
+way; the rest are build tools that never leave the runner.
+
+`npm audit --omit=dev` is the obvious answer and does not work here: the runtime
+and dev trees are hoisted into one `node_modules`, and the lockfile carries no
+`dev` flag for a workspace's devDependencies, so npm reports the same advisories
+with the flag as without it.
+
+**Exceptions are entries in the script, with a reason and the condition that
+retires them.** Two properties follow from keying them by GHSA id: a *new*
+advisory against an already-excepted package still fails, and an exception whose
+advisory has been fixed *also* fails — a note claiming a risk is being carried
+when it is not gets read as still true, so removing it is enforced rather than
+hoped for.
+
+Carried today:
+
+| Advisory | Severity | Why it is carried |
+|---|---|---|
+| [`GHSA-c96f-x56v-gq3h`](https://github.com/advisories/GHSA-c96f-x56v-gq3h) `find-my-way` | high | The denial of service needs HTTP/2 CONTINUATION frames. The api's `FastifyAdapter` never sets `http2`, so every listener it opens speaks HTTP/1.1; the ingress terminates HTTP/2 and speaks 1.1 to the pod. Retired when `@nestjs/platform-fastify` ships `find-my-way` > 9.6.0. |
+
+Reported and not enforced, because it is a build tool: `GHSA-67mh-4wv8-2f99`
+(esbuild's dev server, reached only through `drizzle-kit`, moderate). npm's
+proposed fix is `drizzle-kit@0.18.1` — thirteen minor versions backwards, which
+would trade a dev-server advisory nothing here exposes for a migration tool that
+cannot read the current schema.
+
+### The ZAP scan is passive, on purpose
+
+The baseline scan spiders and reads; it does not attack. That is not timidity —
+an active scan against this app would submit forms as an authenticated owner, and
+the things it would find its way to are *connect a cluster* and *apply a
+recommendation*. Deciding to run one is deciding what it is allowed to touch.
+
+It targets the **dashboard's** port rather than the api's, because the dashboard
+answers `/api` itself, so one origin covers documents, assets and the api alike —
+the shape a browser sees in production, minus the proxy.
+
+`fail_action` is on. A scan that cannot fail is a report nobody is obliged to
+read, and [`.zap/rules.tsv`](https://github.com/FullmetalBober/Indexterity/blob/dev/.zap/rules.tsv)
+is the one place an alert can be silenced, with the reason beside it.
+
+**The first run reported eleven alerts, and four were fixed rather than listed** —
+`nosniff` missing on `/favicon.svg` and `/robots.txt`, no `Permissions-Policy` on
+the built assets, and no `Cross-Origin-Resource-Policy` or
+`Cross-Origin-Opener-Policy` anywhere. The first two had one cause: nitro serves
+`public/` and the assets from a static handler that answers *before* the server
+entry, so nitro's `routeRules` is the only seam that reaches them.
+
+Six rule ids are listed, and only three of those are risk decisions — the deferred
+CSP, `Cross-Origin-Embedder-Policy`, and a reset token in a URL. One is a false
+positive verified in the built bundle: "private IP disclosure" matches the literal
+`10.0.0.0/8` inside the `TRUST_PROXY` validation message. The last two are there
+because **zap-baseline counts an informational alert as a warning unless it is
+listed** — `10109` is about the scanner rather than the app, and `10049` fires
+*because* the cache headers are right, reporting every `no-store` response as
+"non-storable" and every content-hashed asset as "cacheable".
+
+The length of that file is therefore not a measure of debt, and its header says so.
+
+## ASVS 5.0 by chapter
+
+### V1 Encoding and sanitization
+
+| | |
+|---|---|
+| Injection into MongoDB | Every command the engine issues is built from typed values, never from string concatenation, and the collection and index names come from the cluster's own `listIndexes` rather than from a request. |
+| Injection into Postgres | Drizzle's query builder throughout — parameters, not interpolation. |
+| **SSRF** | The control plane dials whatever an owner pastes, which is the whole attack surface of a hosted install. [`engine/net-guard.ts`](https://github.com/FullmetalBober/Indexterity/blob/dev/apps/api/src/engine/net-guard.ts) resolves the host — A, AAAA **and SRV**, since `mongodb+srv://` hides its real targets behind a lookup — and categorises every resulting address in two tiers. `FORBIDDEN` (cloud metadata at 169.254.169.254, multicast, documentation ranges) is never dialled at all. `PRIVATE` (RFC1918, loopback, CGNAT) is refused unless `ALLOW_PRIVATE_CLUSTER_TARGETS=true`, which is the normal posture for a self-hosted install whose database is on the same network and the wrong one for a hosted deployment. |
+| Output encoding | React escapes by default and nothing here uses `dangerouslySetInnerHTML`. |
+
+### V2 Validation and business logic
+
+Every request body is a zod schema in `@repo/contracts`, shared with the client,
+so the browser and the api validate against the same definition rather than two
+that can drift.
+
+Business-logic limits are not drawn in the dashboard — they are enforced by the
+api and refused with **402** rather than 403, because the caller is an owner and
+"forbidden" sends them looking for a permissions problem they do not have. See
+[Plans and policy](Plans-and-policy).
+
+### V3 Web frontend security
+
+| Header | Api | Dashboard |
+|---|---|---|
+| `Content-Security-Policy` | `default-src 'none'; frame-ancestors 'none'; base-uri 'none'` — true, not aspirational: it serves no documents | **not yet** ([#134](https://github.com/FullmetalBober/Indexterity/issues/134)) |
+| `X-Content-Type-Options` | `nosniff` | `nosniff` |
+| `X-Frame-Options` | `DENY` | `DENY` |
+| `Referrer-Policy` | `no-referrer` | `strict-origin-when-cross-origin` |
+| `Permissions-Policy` | camera, microphone, geolocation, payment all `()` | same |
+| `Cache-Control` | `no-store` | `no-store`, except content-hashed assets under `/_build` |
+| `Strict-Transport-Security` | the ingress's, not the app's | same |
+
+Set in the app rather than at the ingress deliberately: a header that only exists
+in the chart is a header `npm run dev`, the e2e suite and every self-hoster on
+compose do not have — so the one place it is exercised is the one place nobody
+tests.
+
+**HSTS is the exception and belongs to whatever terminates TLS.** Sent from a
+process reached over plain HTTP inside the cluster it is ignored by every browser,
+which makes it a header that looks like a policy and is not.
+
+**The dashboard's CSP is the one gap in this table.** It is [#134](https://github.com/FullmetalBober/Indexterity/issues/134),
+and the ZAP rule for it is `IGNORE`d with that number rather than passing quietly.
+TanStack Start streams an inline hydration script per response, so a `script-src`
+without a per-response nonce blocks it — and a dashboard that renders and then
+never becomes interactive is a worse failure than the one the header prevents,
+because it reads as a slow page.
+
+**CSRF** is origin-checked rather than token-based: better-auth verifies `Origin`
+against `trustedOrigins`, and the session cookie is `SameSite=Lax`. The two
+together are why there is no separate token — and why `X-Frame-Options: DENY`
+matters, since Lax cookies *do* travel on a top-level framed navigation.
+
+### V6 Authentication
+
+| | |
+|---|---|
+| Credentials | better-auth email + password, hashed with scrypt (its default). Minimum length 8, no composition rules — length is the only requirement with evidence behind it. |
+| Brute force | Two limiters, and they answer different questions. Fastify's is per replica, in memory, on every route (`RATE_LIMIT_MAX`, 300/min) with a tighter budget on `/api/auth/*`. better-auth's counts **in Postgres**, so the credential endpoints have one budget for the whole deployment rather than one per pod — a rolling deploy used to hand every attacker their budget back. |
+| **2FA** | TOTP with backup codes, plus an emailed code where SMTP is configured. `REQUIRE_OWNER_2FA=true` demands it of owners before any owner-only mutation — these are the accounts that can flip a customer's cluster live. Accounts that sign in through GitHub are exempt: there is no password to pair a code with, and GitHub enforces its own. |
+| Account enumeration | Sign-up under `SIGNUP_MODE=invite` (the default) refuses an address with no pending invite. The first account is always allowed — someone has to bootstrap the install. |
+| Re-authentication | Going live, rotating credentials and disconnecting a cluster need a sign-in from the last hour, independently of the 7-day session lifetime. |
+
+### V7 Session management
+
+Sessions are rows in Postgres with a signed cookie: `HttpOnly`, `SameSite=Lax`,
+and `Secure` decided **explicitly** rather than inferred from the base URL's
+scheme. The organization switcher is per session rather than per user, so two
+browsers can sit in two different orgs.
+
+The one subtlety worth writing down is the **cookie cache**. A short-lived signed
+cookie carries a copy of the session so most requests need no database read — and
+a copy is exactly the thing that can outlive what it copies. Only better-auth's
+own `set-active` re-signs it, so the organization plugin's create, delete and
+`updateMemberRole` would each leave a stale copy authoritative for up to its
+`maxAge`. `hooks.after` in `auth.config.ts` expires it on those paths; sign-out is
+handled by better-auth clearing both cookies in the same response.
+
+### V8 Authorization
+
+Owner or member, and deliberately not better-auth's third default role. `admin`
+would be a real third rung and half the api asks the single question
+`requireOwner` asks — adding the rung without teaching every mutation about it
+would produce an admin who can remove people but not connect a cluster.
+
+Tenancy is not a filter someone can forget: every read is scoped by the active
+organization resolved once per request, and a cluster id that belongs to another
+org is a 404 rather than a 403.
+
+### V11 Cryptography
+
+Cluster credentials are **envelope-encrypted**: a random 32-byte DEK per secret
+under XChaCha20-Poly1305, and the DEK wrapped by a KEK derived from `MASTER_KEY`.
+`managedNonce` prepends a random 24-byte nonce, so nonce reuse is not something a
+caller can get wrong.
+
+Each row records the key version that sealed it, so a rotation
+(`MASTER_KEY_V<n>` + `MASTER_KEY_VERSION`, driven by `rotate-key.js`) leaves older
+rows readable while new ones are written under the new key. The schema refuses to
+boot if `MASTER_KEY_VERSION` names a key the environment does not carry — the one
+mistake in that file with no recovery.
+
+The interface is a `KeyProvider`, so a Vault or KMS custodian is an
+implementation swap rather than a migration. That is deferred, not overlooked:
+see the decision log's open items.
+
+### V14 Data protection
+
+**Indexterity never reads your documents.** The provisioned role
+(`idx_<hex>`) has no `find` on your collections — it holds `listDatabases`,
+`serverStatus`, the `queryStats` actions, index and collection *statistics*, and
+`find` on `system.profile` and `config.collections` alone. The admin string used
+to create it is used once and never persisted.
+
+An engine that asked for `read` would be simpler and is the thing this product
+cannot afford to do, so the role is asserted in an integration test rather than
+documented and trusted.
+
+Retention is enforced on read as well as by deletion, and `RETENTION_DAYS` is the
+operator's ceiling on both — see [Plans and policy](Plans-and-policy#history-is-enforced-on-read-not-by-deletion).
+
+### V15 Secure coding and V16 Logging
+
+Every environment variable is validated at boot by one schema per process, and a
+misconfiguration prints what is wrong and exits rather than taking a default —
+`positiveEnv("AUTH_RATE_LIMIT_MAX", 20)` used to read `2O` (letter O) as 20, so a
+fat-fingered brute-force budget looked correct.
+
+Two audit tables, because they answer different questions and age differently:
+`actions` is per cluster and records every executed index operation immutably,
+`security_events` is per organization and records owner-level acts — sign-ins,
+role changes, credential rotations — with the actor resolved from the request.
+better-auth's hooks carry no session, so the actor is resolved rather than
+assumed.
+
+Secrets are stripped in three places: pino redacts `authorization`, `cookie` and
+`set-cookie`; the Sentry scrubber in `packages/errors` strips connection strings
+and secrets from every event before it leaves the process; and the environment
+error report names a bad secret variable without printing what was in it.
+
+## Deliberately not done
+
+- **A full active ZAP scan.** It would submit forms as an owner. What it is
+  allowed to touch has to be decided first.
+- **A CSP on the dashboard.** [#134](https://github.com/FullmetalBober/Indexterity/issues/134).
+- **KMS/Vault custodian.** The `KeyProvider` interface is the seam; the
+  implementation waits for a deployment that needs it.
+- **Subresource integrity.** Every asset is same-origin and content-hashed; SRI
+  would add a hash to a URL that already is one.
+- **A bug bounty.** Report anything you find to
+  [hello@alivlad.com](mailto:hello@alivlad.com?subject=Indexterity%20security).
