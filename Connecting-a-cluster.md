@@ -142,6 +142,13 @@ mongodb://indexterity:<password>@host1,host2/?replicaSet=rs0&authSource=admin
 envelope-encrypted at rest in the control plane; rotate the password anytime and
 re-connect the cluster.
 
+Testing and connecting both make the control plane dial the hosts you named, and
+that is capped at **10 attempts a minute per account** — a security control on
+what we will connect to, not a throttle on you. Past it the form says so, and
+says how many seconds are left; the window is rolling, so it clears on its own
+without anyone unlocking anything. Worth knowing when you are iterating on a
+string that will not connect.
+
 Two things you can change afterwards without losing anything, both under the
 cluster's **Settings** tab: the **connection string** (rotated in place — the new
 one is dialed and verified before it replaces the old) and the **name**. The name

@@ -886,6 +886,17 @@ Both are backed by a per-user budget (10 dials/minute, `errors/dial-budget.ts`)
 that is consumed *before* the address check, so aiming at blocked addresses
 does not buy free attempts.
 
+That budget answers **429 under its own code, `DIAL_BUDGET`** (#162), and its
+message names the limit, the window and the seconds left. Its own code rather
+than the bare status because the other 429 this product answers is better-auth's
+per-address auth rate limit, and the two mean different things: that one says
+"you are going too fast", this one is a security control on a per-*account*
+clock, and an owner who typos a connection string a few times hits the same
+refusal an address sweep does. The dashboard treats the code as readable
+whatever list a call site narrowed to (`web/src/lib/queries/errors.ts`), because
+all four dialing routes narrow it to their own failures. The window is a rolling
+60 seconds — a spent budget always comes back on its own.
+
 ### 10.3 Secrets at rest — app-level envelope encryption
 
 MongoDB connection strings and agent tokens are encrypted with a swappable
