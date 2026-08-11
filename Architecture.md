@@ -217,9 +217,35 @@ it is **per-member**. Consequences the engine must handle:
   answered" instead of summing the gap away. A collect that cannot establish a
   roster at all leaves the previous one standing with its own timestamp — "as of
   six hours ago" is honest, an empty panel is not. Down is still normal and still
-  must not fail a collect; it is just no longer silent. The per-node split of
-  latency and usage is the deferred half: it needs a storage decision on the one
-  table that already grows with the cadence (D39).
+  must not fail a collect; it is just no longer silent.
+- **The per-node split of USAGE needed no storage decision at all** (#161, D66).
+  D46 deferred it together with per-node latency, on the grounds that both wanted
+  a decision about the table D39 names as the growth ceiling. That is true of
+  latency, which has no per-member column and would want a row per member per
+  collect. It is not true of usage: `index_snapshots.per_member` is written on
+  every collect and *is the run's own identity* — two collects belong to the same
+  row exactly when it is byte-identical — so the split is already stored, already
+  run-length encoded and already free. What was missing was a reader. Every path
+  summed it before the screen (`jobs/apply.ts`, `analysis/classify.ts`'s
+  `totalOps`), so the whole point of collecting per member went on making the
+  total honest.
+
+  `listRecommendations` now carries a `usage` array **beside** the rows rather
+  than a field on them, because `recommendation` is also what approve, undo and
+  un-hide return — those answer about a row, so a usage field would come back
+  null from every mutation and read as "this index has no recorded usage". The
+  reading is the last collect's batch, keyed by `last_seen_at` for the same
+  reason `getCollections` is. The roster is *not* duplicated into the payload:
+  the overview already reads it for the Nodes panel, and the members are one fact
+  about the collect rather than 500 copies of one.
+
+  The rule that makes it safe to ship: **a member the collect did not reach is a
+  named blind spot, never a zero, and never folded into the "N of M nodes"
+  ratio.** A per-node number that silently omits an unreachable secondary is
+  worse than the total it replaced. The ratio counts members that recorded
+  operations against members that *answered*; the absences get their own clause
+  ("· 1 not reported") and are named in the tooltip. Per-node latency stays
+  deferred with D46's reasoning intact.
 - **And it hid something the size of "no SRV cluster ever worked".** A member
   connection is built by rewriting the cluster's string as plain `mongodb://`,
   because an SRV seed cannot be pointed at one host — its targets live in DNS and
