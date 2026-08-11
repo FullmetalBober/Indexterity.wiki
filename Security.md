@@ -242,6 +242,23 @@ reading that makes injected CSS worth having, and ZAP does not report it: both
 spellings were scanned, and `style-src 'unsafe-inline'` is `10055` while
 `style-src-attr 'unsafe-inline'` is a PASS.
 
+**One directive differs under `vite dev`, and it belongs to the dev server rather
+than to the app.** There is no built CSS file then: `@vite/client` fetches the
+stylesheet and applies it by creating a style element, which the policy above
+refuses — so `npm run dev` rendered the dashboard unstyled until `style-src`
+became `'self' 'unsafe-inline'` there. It is not for want of a nonce on either
+side. Vite looks one up at `meta[property=csp-nonce]`, and TanStack Start emits
+that very tag, but writes the value to `content` while stamping `nonce` on every
+other head element it renders — so the one attribute Vite reads is the one that
+is not set.
+
+The dev spelling **drops** the nonce and the hashes rather than adding
+`'unsafe-inline'` beside them, because a browser ignores that keyword in any
+directive carrying a nonce or a hash. That rule is also why the two can sit side
+by side elsewhere without weakening anything. Production is unaffected, and
+production is what is checked: the e2e suite and the ZAP job both run against the
+built output.
+
 **How it is checked.** The e2e suite's `test` carries a fixture that fails any
 test in which the browser refused *anything* — so the policy is exercised against
 every page the suite touches, in a real browser, rather than asserted as a
