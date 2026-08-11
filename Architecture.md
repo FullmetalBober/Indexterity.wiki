@@ -589,6 +589,43 @@ the build harms performance, drop it.
 - **Configurable** per policy (a customer who knows there are no monthly jobs may
   set 7 days).
 
+### 7.3.1 What is parked, and who can see it
+
+A rejected index is written to `index_cooldowns` from three places: the observe
+gate when hiding it slowed reads, the post-build watch when building it slowed
+writes, and `recordManualVeto` when an owner cancels a pending drop or undoes a
+completed one (90 days). The row carries the writer's own sentence for *why*,
+how many times the index has now regressed, and the date the engine may propose
+it again.
+
+For a long time nothing read it back (#159). The engine consulted it —
+`activeCooldownKeys` is what keeps a regressed index out of the next pass — but
+no controller did, so the only trace a reader got was a clause appended to a
+recommendation's `rationale`, and only while that recommendation still existed.
+A cluster with six parked indexes looked exactly like a clean one, which is the
+worst version of this: the engine's silence and the engine having nothing to say
+rendered the same.
+
+`listCooldowns` (`GET /clusters/{id}/cooldowns`) is that reader, drawn as the
+**Parked** panel on the cluster page. Three things it gets right on purpose:
+
+- **Read standalone, never joined to `recommendations`.** A cooldown outlives its
+  cause — a manual veto parks the index for 90 days and the recommendation that
+  was cancelled is a row the next classify pass rewrites or retention prunes. A
+  join would silently drop exactly the longest-standing entries.
+- **`active` is computed on the api's clock**, not the browser's, and the
+  headline count comes from the api rather than from `parked.length`. A laptop an
+  hour behind must not be able to draw a parked index as eligible.
+- **Expired rows stay on the list**, marked back in scope. `regression_count` has
+  no other home in the product, and "regressed 3×" on an index the engine is now
+  free to propose again is the most useful sentence the table can produce. Zero
+  is not "never regressed": the two owner paths set it to zero deliberately,
+  because nothing regressed, so the panel draws no badge for them at all.
+
+Uncapped, unlike the two reads §11 bounds. The bound here is structural — the
+table is unique on (cluster, database, collection, index), so it holds at most
+one row per index, and only per index something has actually parked.
+
 ### 7.4 Execution-time pre-flight (defense in depth)
 
 The world changes between recommendation and execution. Immediately before any
@@ -1531,7 +1568,7 @@ state, the org switcher, sign out, and the nav rail.
 | `/app` (index) | nothing — it redirects | reads the warmed `clusters` and `orgs` to decide where |
 | `/app/clusters/new` | connecting a cluster, and its cluster quota | none — the quota reads the `org` the layout already warmed |
 | `/app/clusters/$clusterId` (layout) | the cluster's heading, its tabs, and its live-event subscription | `clusters`, to refuse an id this org does not own |
-| `/app/clusters/$clusterId` (index) | ROI, recommendations, latency charts, per-collection footprint, activity | six per-cluster keys |
+| `/app/clusters/$clusterId` (index) | ROI, recommendations, parked indexes, latency charts, node roster, per-collection footprint, activity | eight per-cluster keys |
 | `/app/clusters/$clusterId/settings` | name, policy, mode, credential rotation, disconnect | `policy` — the cluster's own row came with the layout |
 | `/app/settings` (layout) | the heading and three tabs | none |
 | `/app/settings` (index) | this org: name, plan, members, roles, invites, leave, delete | none — reads the `org` the layout warmed |
