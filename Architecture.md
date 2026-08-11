@@ -698,6 +698,50 @@ After each action, measure before/after and persist to `roi_metrics`:
 
 The dashboard headline is these hard numbers.
 
+### 8.1 The number ROI cannot report — total index bytes over time
+
+Every figure above is **cumulative**. They count what the engine removed, so
+they only ever climb, and none of them can answer the question an owner has
+after a month: *is my index footprint smaller than it was, net of everything the
+application added in the meantime?* A cluster where we freed 4 GB while the app
+added 6 GB has a triumphant ROI card and a bill that went up, and nothing on the
+dashboard used to show it (#160).
+
+`getIndexSizeSeries` (`GET /clusters/{id}/index-size-series`) is that number:
+total index bytes per day over the same window the latency series uses
+(`LATENCY_SERIES_WINDOW_DAYS`). No collector change was needed — §11.2 already
+stores the history; `getCollections` reads the newest run per index and throws
+the rest away.
+
+Four decisions, all of them about being honest with holes:
+
+- **Bucketed in SQL, one point per day.** The rows behind it are run-length
+  encoded, so their count is a function of how much the cluster *changes* — a
+  busy 200-index cluster writes roughly four runs per index per day, which is
+  24,000 rows for a 30-day window and a chart that draws 31 points. Same
+  discipline as §14's bounded reads, applied before the payload exists.
+- **A day is joined by OVERLAP, not by an instant.** "The run covering midnight"
+  looks equivalent and drops exactly the indexes whose counters move: a busy
+  index's run ends at one collect and the next begins at the following one, so
+  midnight falls in the hole between them. A day counts each index once, at the
+  newest run that overlapped it. At most one run can be picked per index per
+  ordering step, which the exclusion constraint on `span` (§11.2) guarantees.
+- **A day nothing overlapped is null, never zero.** Zero is a claim about the
+  cluster ("it had no indexes"); null is a claim about us ("nobody looked"). The
+  chart breaks its line at nulls, so a week of outage renders as a gap rather
+  than a flat line asserting the footprint held steady through it.
+- **The summary reads the DRAWABLE ends.** `firstBytes`/`latestBytes` are the
+  first and last *non-null* points, not `points[0]` and `points.at(-1)`. Reading
+  a null end as zero would report a cluster whose collection stopped on Tuesday
+  as having shed its entire index footprint — the most alarming number this
+  product could produce, and entirely our own doing. `changeBytes` stays null
+  until two different days have been collected, because one point is a
+  measurement and not a trend.
+
+`indexCount` rides along on each point: a footprint that fell because 40 indexes
+became 30 is a different event from one that fell because 40 indexes got
+smaller, and the sum alone cannot tell them apart.
+
 ---
 
 ## 9. Engine ports — multi-database architecture
@@ -1568,7 +1612,7 @@ state, the org switcher, sign out, and the nav rail.
 | `/app` (index) | nothing — it redirects | reads the warmed `clusters` and `orgs` to decide where |
 | `/app/clusters/new` | connecting a cluster, and its cluster quota | none — the quota reads the `org` the layout already warmed |
 | `/app/clusters/$clusterId` (layout) | the cluster's heading, its tabs, and its live-event subscription | `clusters`, to refuse an id this org does not own |
-| `/app/clusters/$clusterId` (index) | ROI, recommendations, parked indexes, latency charts, node roster, per-collection footprint, activity | eight per-cluster keys |
+| `/app/clusters/$clusterId` (index) | ROI, the index-footprint trend (§8.1), recommendations, parked indexes (§7.3.1), latency charts, node roster, per-collection footprint, activity | nine per-cluster keys |
 | `/app/clusters/$clusterId/settings` | name, policy, mode, credential rotation, disconnect | `policy` — the cluster's own row came with the layout |
 | `/app/settings` (layout) | the heading and three tabs | none |
 | `/app/settings` (index) | this org: name, plan, members, roles, invites, leave, delete | none — reads the `org` the layout warmed |
