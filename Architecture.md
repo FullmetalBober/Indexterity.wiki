@@ -1370,6 +1370,61 @@ plugin hook is given it, so a row says what the member is now and who made them
 that; the role before is the previous `MEMBER_ROLE_CHANGED` row for that target,
 which is what a trail is for.
 
+#### 10.6.1 And then, for a while, nothing read it
+
+The table shipped with 23 kinds of act, an index built for exactly the query a
+reader would make, and no controller that made it (#158). The data was there,
+already indexed, already exempt from retention — and the only surface it had was
+`psql`.
+
+`listSecurityEvents` (`GET /security-events`) and **Settings → Security** are the
+reader. Four decisions in it:
+
+- **Owner-only.** Everywhere else in this product a member reads everything in
+  their organization. Not here: every row carries the address and the client a
+  colleague acted from, and who-signed-in-from-where is not team-wide reading. The
+  tab is shown to everyone and the page says *Owners only* when the api refuses,
+  rather than the tab disappearing — a control that is present for some readers
+  and absent for others is how somebody concludes the feature does not exist.
+- **Scoped to the active org, always.** `security_events_actor_time` answers the
+  other incident question — "everything this account did", which crosses orgs —
+  and that is an operator's query, not a tenant's, so no input on this route can
+  ask it. What the route does use is `security_events_org_time`, whose schema
+  comment already said "every read is one org's trail, newest first".
+- **Paged with a keyset, not capped and not offset.** This is the one table that
+  never ages out, so a cap would mean an owner can only ever see the newest
+  hundred acts of a trail whose whole value is that it goes back further than the
+  day anything was noticed. The cursor is `(created_at, id)` and not a timestamp:
+  accepting an invitation writes rows in the same request, and a cursor that was
+  only a time would skip whichever of them sorted second. Offset would be worse
+  again — the trail grows at the head, so a sign-in between two page loads pushes
+  a row across the boundary and an offset page repeats it.
+- **`total` counts what MATCHES the filter.** A filtered page reporting the whole
+  trail's size beside eleven rows is a sentence that describes rows the reader did
+  not ask for.
+
+**A failed sign-in has no actor, and the screen has to say so.**
+`SIGN_IN_FAILED` records the address that was typed as the **target** and leaves
+`actor_user_id` null, deliberately, because whoever it was did not prove they were
+that person. A page that renders every row as *"<address> did <act>"* turns that
+row into an accusation against the account holder — who, in the case worth
+reading, is the victim of it. So the actor column is drawn as an absence and the
+address is worded as an attempt (`attempted as ana@example.com`), and the same
+rule covers `TWO_FACTOR_FAILED`. The pair is a constant in `@repo/contracts`
+(`UNPROVEN_ACTOR_EVENTS`) so the writer's rule and the screen's rule are one rule.
+
+The list of act names moved to `@repo/contracts` with this: the screen labels rows
+and offers the kind filter from the same list the writer writes, and two copies
+would drift the moment an act is added. The per-act metadata *shapes* stayed in
+the api, next to the call sites that fill them in. `event` stays a string on the
+contract, not an enum — the column is text so that recording a new kind of act is
+a constant rather than a migration, and a row written under a name a build does
+not know still has to render.
+
+Not to be confused with the cluster page's **Activity** table, which is the index
+pipeline: every hide, build, drop and rollback. The two were separated on purpose,
+for the reasons above.
+
 Recording is best-effort and logged. A problem with this table must not stop people
 signing in, and refusing the sign-in would not un-record it either — the act
 already happened. Nothing reads the trail through the api yet: it is written, and
