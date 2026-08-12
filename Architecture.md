@@ -2508,7 +2508,7 @@ namespace:
   `web-http` and `web-metrics` in every topology rather than conditionally.
 
 `single-container` is the one for a host that has no pods — Fly, Render, Cloud
-Run, `docker run`. Its supervisor (`deploy/all-in-one/supervisor.mjs`) exists
+Run, `docker run`. Its supervisor (`deploy/all-in-one/supervisor.ts`) exists
 because one environment has to describe two processes, and because a container is
 alive or it is not:
 
