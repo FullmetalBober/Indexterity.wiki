@@ -2529,7 +2529,50 @@ would mean bridging a WHATWG fetch handler onto it, re-implementing the static
 layer that serves the built assets and their headers, and streaming SSR through
 the seam — for a container count that is already one.
 
-### 15.0.1 Memory — the limit is the knob, and below 512 MiB node stops helping
+### 15.0.1 Connections — bounded, and separate on purpose
+
+Sockets are a resource the same way memory is, and both defaults here were the
+library's rather than a decision.
+
+**Postgres. Three pools live in one api process** — the request pool
+(`DatabaseService`), the jobs' pool, and better-auth's — and `new Pool({
+connectionString })` was accepting pg's default of 10 for each, so the process was
+entitled to thirty backends. Each backend costs memory on the *database* server,
+and a self-hosted postgres ships `max_connections=100`. `max` is now a required
+argument to `createDatabase`, from `PG_POOL_MAX` (5) for the long-lived pools and 2
+for the one-shot commands (`migrate`, `rotate-key`, `set-plan`).
+
+**They stay three, and that is the interesting part.** Merging them behind a shared
+registry was the first instinct and it is wrong: one pool lets a slow report starve
+a sign-in of a connection, and three pools of five is fewer connections than one of
+ten anyway. Bulkheads are the reason, not an accident. graphile-worker's own pool
+stays separate for a harder reason — it holds a long-lived `LISTEN` connection, so
+sharing would tie up a slot permanently.
+
+Too low is latency rather than failure: pg queues a request until a connection
+frees, so the symptom of a wrong number here is slow, not broken.
+
+**MongoDB. `maxPoolSize` was unset, so the driver took its own default of 100 per
+client** — and a session is held per connected cluster (`jobs/connection-pool.ts`,
+refcounted, swept after five idle minutes), so the ceiling multiplied by the fleet.
+`MONGO_MAX_POOL_SIZE` (10) bounds it, with `maxIdleTimeMS` at 60s so the pool
+returns what a busy moment needed instead of holding it for the life of the
+session. Ten is well clear of what the collectors ask for: their fan-outs are per
+replica-set **member** and each member has its own client, so the widest concurrent
+use of a single connection is the five reads in `mongo/snapshots.ts`. The stronger
+argument is not our memory though — those sockets are spent on a database we do not
+own.
+
+**How the database reaches the job pipeline** is the wiring question underneath all
+of this. It used to be a module-level `jobDb()` singleton that fifteen call sites
+reached into; it is now an argument — `startWorker(db)` → `createTaskList(db)` → each
+entrypoint — so the pool's lifetime belongs to whoever composed the worker rather
+than to whichever module was imported first. `createAuth` likewise takes a `db`
+instead of building one, which is what moves "auth gets its own pool" to a place a
+reader can see it. `ClusterTaskDeps` deliberately does **not** carry the database:
+nothing reads it there, and that interface's value is being three functions wide.
+
+### 15.0.2 Memory — the limit is the knob, and below 512 MiB node stops helping
 
 Measured, not estimated, against the published images.
 
