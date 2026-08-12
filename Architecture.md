@@ -76,7 +76,7 @@ Do **not** compete on auto-create on Atlas. Compete on safe cleanup everywhere.
 | Job queue | **graphile-worker** | Postgres-backed jobs (no Redis) |
 | Crypto | **@noble/ciphers** | envelope encryption for secrets |
 | Metrics | **OpenTelemetry** (`@opentelemetry/sdk-metrics` + Prometheus exporter, wired once in `packages/metrics`) | api, worker and web each scraped on their own port (§15.2); alerts ship with the chart (§15.3) |
-| Container | **Docker** | separate api/web images, compose for dev |
+| Container | **Docker** | separate api/web images, an all-in-one image for hosts with no pods (§15.0), compose for dev |
 
 Postgres stores **our** state. The databases we manage are the customers'
 **MongoDB** clusters, reached via the data plane. Clean separation.
@@ -2469,11 +2469,65 @@ SIGTERM until the runtime SIGKILLs.
 
 - **Separate Dockerfiles** — `apps/api/Dockerfile` and `apps/web/Dockerfile`
   (multi-stage), so api and web deploy independently.
+- **`deploy/all-in-one/Dockerfile`** — the same two builds in one image, both
+  processes under a supervisor (§15.0).
 - **`apps/agent/Dockerfile`** — the distributable agent (phase 2).
 - **docker-compose** (dev) — `postgres` + `api` + `web` + `worker`, with **hot
   reload** via bind mounts and Turbo watch. PostgreSQL runs in compose. No proxy
   container: the web server answers `/api` itself (§14.5), so `localhost:3000`
   is one origin without one.
+
+### 15.0 Topology — how the same code is packaged
+
+Three Deployments is the right shape for a fleet and more than a self-hosted
+install needs, so the chart's `topology` value chooses between them. The code is
+identical in all three; only the packaging differs.
+
+| `topology` | Installed | Images |
+|---|---|---|
+| `split` (default) | three Deployments — api, web and worker roll and scale independently | api, web |
+| `single-pod` | one pod, an **api container and a web container**, the dashboard reaching the api over `127.0.0.1` | api, web |
+| `single-container` | one pod, **one container**: both processes under a supervisor that is PID 1 | all-in-one |
+
+**What makes this cheap is §14.5.** The dashboard server already answers `/api`
+by forwarding it, so one origin is a property of the app rather than of the
+deployment — which means merging the tiers needs no routing change. The `-api`
+and `-web` Services keep their names, ports and labels in every topology; they
+simply select the same pod, and the ingress, the ServiceMonitors and every
+in-cluster caller are unaffected. `deploy/kind-test.sh` runs the same assertions
+against each packaging, which is what holds that claim: they reach both apps
+through their Services and know nothing about what is behind them.
+
+Two things do not survive the merge unchanged, and both follow from one network
+namespace:
+
+- **The web metrics listener moves to `metrics.port + 1`.** Two listeners cannot
+  bind one port. Both Services still publish 9464, so scrapers read the same
+  number as before; only the containerPort moved.
+- **Port names are unique across a pod's containers**, so the dashboard's are
+  `web-http` and `web-metrics` in every topology rather than conditionally.
+
+`single-container` is the one for a host that has no pods — Fly, Render, Cloud
+Run, `docker run`. Its supervisor (`deploy/all-in-one/supervisor.mjs`) exists
+because one environment has to describe two processes, and because a container is
+alive or it is not:
+
+- **It splits the two variables they would fight over.** Both read
+  `METRICS_PORT` (one namespace) and `SENTRY_DSN` (two projects), so the
+  supervisor hands the web server `WEB_METRICS_PORT` and `WEB_SENTRY_DSN` under
+  the names it already reads. Neither is declared by any schema, which is why
+  `homes.test.ts` names them explicitly (§15.1).
+- **It forwards `SIGTERM` to both.** `sh -c "a & b"` does not, so the api would
+  never run its shutdown hooks and the runtime would `SIGKILL` the container ten
+  seconds later.
+- **It exits non-zero when either process dies**, so the host restarts the
+  container instead of leaving a dashboard serving 502s from a passthrough with
+  nothing behind it.
+
+They stay two processes on purpose. Mounting the nitro handler inside Fastify
+would mean bridging a WHATWG fetch handler onto it, re-implementing the static
+layer that serves the built assets and their headers, and streaming SSR through
+the seam — for a container count that is already one.
 
 ### 15.1 Configuration — one schema per process, validated at boot
 
@@ -2573,7 +2627,11 @@ in both directions:
 - every variable the chart, compose or `.env.example` sets is **known to a
   schema** — which is what catches a typo (`REQUIRE_OWNER_2FA` misspelt in the
   chart reads as "off" forever) and a leftover of something the code stopped
-  reading;
+  reading. The exceptions are listed rather than waved through: the dashboard's
+  own variables, the two Sentry DSNs compose maps per container, postgres' own
+  configuration, and the all-in-one supervisor's `WEB_METRICS_PORT` and
+  `WEB_SENTRY_DSN`, which no process reads because it splits them into the names
+  each already does (§15.0);
 - every declared variable is settable from at least one home, which is how
   `RETENTION_DAYS`, `ALLOW_UNTESTED_MONGO_VERSION` and the two rate limits were
   found to be reachable through nothing but `extraEnv`.
@@ -2592,7 +2650,9 @@ OpenTelemetry instruments, exported to Prometheus on a **second port** — 9464 
 default, `METRICS_PORT`, opt-in via `METRICS_ENABLED`. All three workloads serve
 their own `/metrics`; the chart adds a named port to the api and web Services, a
 headless Service for the worker (its only one — nothing calls the worker), and an
-optional ServiceMonitor for each.
+optional ServiceMonitor for each. In a merged topology the dashboard's listener
+moves to 9465 — one network namespace, one port each — while both Services go on
+publishing 9464, so nothing that scrapes them has to know (§15.0).
 
 A separate port rather than a route under `/api`, for the same reason §10 gives
 for everything else: the ingress publishes the app hosts, the endpoint carries no
