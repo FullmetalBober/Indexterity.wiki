@@ -2529,6 +2529,45 @@ would mean bridging a WHATWG fetch handler onto it, re-implementing the static
 layer that serves the built assets and their headers, and streaming SSR through
 the seam — for a container count that is already one.
 
+### 15.0.1 Memory — the limit is the knob, and below 512 MiB node stops helping
+
+Measured, not estimated, against the published images.
+
+**V8 sizes its heap from the container's limit rather than the host's memory**, and
+grows into that ceiling happily — collecting only as it approaches. So RSS follows
+the limit, not the workload: the api image idles at 228 MB on a 16 GB machine with
+no limit and 104 MB under a 512 MiB one, doing the same nothing in both. The
+practical rule is the opposite of the instinct — **raising a limit raises usage**,
+so a limit is raised when something is OOMKilled, not in anticipation.
+
+**But that sizing stops scaling below 512 MiB.** The default ceiling goes 536 MB at
+1 GiB, 268 MB at 512 MiB, and then flattens: 384 MiB, 320 MiB, 256 MiB, 192 MiB and
+96 MiB all produce ~262 MB. At 256 MiB and below the process believes it may hold
+more heap than its cgroup allows, so a heap-heavy pass is killed for memory where
+it should have been collected. The chart caps each container's old space at 65% of
+that container's own limit — derived from the limit, so changing one is enough —
+and leaves the rest for what is not heap.
+
+What is not heap matters here, because two of this product's spikes live outside
+it:
+
+- **Password hashing is memory-hard by design.** scrypt allocates roughly 32 MB per
+  hash in flight, outside the V8 heap, bounded by libuv's threadpool (four by
+  default) rather than by `AUTH_RATE_LIMIT_MAX` — which limits the rate, not the
+  concurrency. It is not a knob to turn down: the cost *is* the brute-force
+  resistance. The api's limit is the largest of the three for this reason.
+- **`WORKER_CONCURRENCY` multiplies rather than shares**, since each concurrent job
+  holds a cluster's statistics while it runs. It defaults to 1.
+
+`single-container` is the one case the chart does not cap, because one cap would be
+handed to both processes; its supervisor divides the budget at runtime instead
+(§15.0). `single-pod` needs no split — Kubernetes gives each container in a pod its
+own cgroup, verified in-cluster.
+
+Metrics are off by default for the same reason: an exporter costs memory in every
+process that runs one, and an install with nothing scraping it was paying that for
+nobody.
+
 ### 15.1 Configuration — one schema per process, validated at boot
 
 Every process validates its whole environment before it serves anything, against
