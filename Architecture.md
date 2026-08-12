@@ -2471,6 +2471,13 @@ SIGTERM until the runtime SIGKILLs.
   (multi-stage), so api and web deploy independently.
 - **`deploy/all-in-one/Dockerfile`** — the same two builds in one image, both
   processes under a supervisor (§15.0).
+- **Production trees are installed, not pruned.** `deploy/prod-manifests.mts`
+  deletes `devDependencies` from every manifest in the pruned workspace and the
+  tree is reinstalled after the build. `--omit=dev` does not work here: `turbo
+  prune --docker` regenerates the lockfile with no `dev: true` markers, so npm
+  reads the whole graph as production and ships typescript, drizzle-kit,
+  @rolldown and esbuild. Measured, that was 284 MB of node_modules for 5 MB of
+  application code; the images are now api 375 MB and all-in-one 559 MB.
 - **`apps/agent/Dockerfile`** — the distributable agent (phase 2).
 - **docker-compose** (dev) — `postgres` + `api` + `web` + `worker`, with **hot
   reload** via bind mounts and Turbo watch. PostgreSQL runs in compose. No proxy
@@ -2551,6 +2558,16 @@ sharing would tie up a slot permanently.
 
 Too low is latency rather than failure: pg queues a request until a connection
 frees, so the symptom of a wrong number here is slow, not broken.
+
+**graphile-worker's own pool and poll.** Its defaults were `maxPoolSize: 10` and
+`pollInterval: 2000` — seven idle backends reserved for nothing, and a query
+against `_private_jobs` 30 times a minute. The pool is now `WORKER_CONCURRENCY +
+2`, derived so raising concurrency cannot starve the queue, and the poll is 10s.
+That is safe because polling is the FALLBACK, not the mechanism: `add_job` runs
+`pg_notify('jobs:insert', …)` and the runner holds `LISTEN "jobs:insert"`, so
+anything enqueued — the dashboard's collect button included — still starts at once.
+Only work that becomes due by the clock waits, and the tightest schedule in the
+crontab is five minutes.
 
 **MongoDB. `maxPoolSize` was unset, so the driver took its own default of 100 per
 client** — and a session is held per connected cluster (`jobs/connection-pool.ts`,
