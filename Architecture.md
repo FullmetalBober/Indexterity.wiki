@@ -364,9 +364,17 @@ one round trip per collection — roughly four minutes at 5,000 collections and 
 RTT. Hourly leaves ample headroom.
 
 So the cadence is bounded from below by what a reader can see — four points a day
-is not a trend — and from above by that one table. Going shorter than hourly waits
-on `getLatencySeries` becoming bounded and old latency history being rolled up, not
-on load.
+is not a trend — and from above by that one table. **It stays hourly on those
+merits, not on a blocker** (#178). Half of the blocker this page used to name is
+gone: `getLatencySeries` is bounded. But what D47 bounded was the *response*, not
+the *query* — `loadLatencyReadings` selects every collection's rows inside the
+window and takes the top 8 in JS afterwards, so a dashboard load scans collections
+× cadence × up to 30 days either way. Halving the interval doubles that scan, and
+doubles the bytes held inside `RETENTION_DAYS` at 717 a row, to buy 48 points a day
+instead of 24 — against a floor of four, which hourly already clears six times
+over, for a trend nobody reads that closely. The signal that has to be fast is the
+five-minute read-pressure probe's, not this one's. What would change the answer is
+downsampling old latency history and slicing that read in SQL.
 
 **A task cannot overlap itself.** Each dispatch carries `queueName:
 <task>:<clusterId>` as well as its job key. The key alone was not enough:
