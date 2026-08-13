@@ -2998,35 +2998,40 @@ naming, because the preload would work right up until that import is removed.
 What it costs is patching before the first require, which buys distributed
 tracing, and tracing is off.
 
-**Nothing above is loaded without a DSN**, which is the default install. The
-import was the cost, not the init: `initErrorReporting` already returned early
-with no DSN, and the SDK had been evaluated by the time it did — measured at
-12.5 MB of heap and 322 ms for `@sentry/nestjs` alone, 17.3 MB and 340 ms for
-`@sentry/tanstackstart-react`. Both are now loaded on demand, and the two apps
-need different mechanisms for the reason this section is about:
+**The dashboard loads nothing without a DSN; the api loads it either way, and
+that split is a deliberate tradeoff, not an inconsistency (#176).** The import
+was the measured cost, not the init — `initErrorReporting` already returned
+early with no DSN in both apps, and the SDK had been evaluated by the time it
+did: 12.5 MB of heap and 322 ms for `@sentry/nestjs` alone, 17.3 MB and 340 ms
+for `@sentry/tanstackstart-react`.
 
-- **The api requires it synchronously**, from inside `initErrorReporting`. The
-  ordering above is load-bearing there, so the load has to happen *earlier* than
-  a lazy one would put it — during `instrument.api.ts`'s own module body, ahead of
-  Nest, Fastify, pg and the driver. `require` rather than `await import`, because
-  the api is `type: commonjs` and an awaited import would hand control back to
-  `main.ts` and let the imports below it evaluate first. `SentryModule.forRoot()`
-  is likewise both conditional and conditionally imported — the import is what
-  loads the SDK, so gating only the `forRoot()` call saves nothing.
-- **The dashboard awaits it**, because ordering explicitly is *not* load-bearing
-  there (tracing is off, and `captureException`, the global sink and
-  `wrapFetchWithSentry` need no patching). Both of its loads are gated: the init in
-  `lib/errors/provider.ts` and the `wrapFetchWithSentry` in `src/server.ts`, which
-  would otherwise have pulled the whole package in on its own. A dynamic import
-  with a literal specifier is still part of the graph nitro traces, so the
-  `.output` argument above still holds — asserted rather than assumed.
+- **The dashboard gates it, and can, cleanly.** `await import()` there is real
+  ESM — fully typed, and ordering is explicitly *not* load-bearing on that side
+  (tracing is off, and `captureException`, the global sink and
+  `wrapFetchWithSentry` need no module patching). Both of its sites are gated:
+  the init in `lib/errors/provider.ts` and the `wrapFetchWithSentry` in
+  `src/server.ts`, which would otherwise have pulled the whole package in on its
+  own. A dynamic import with a literal specifier is still part of the graph nitro
+  traces, so the `.output` argument above still holds — asserted rather than
+  assumed.
+- **The api does not gate it, on purpose.** A lazy `require` was built and
+  measured working — ordering intact, cost gone — but `require` is declared
+  `(id: string): any` by `@types/node`, and a real `await import()` cannot
+  substitute: it is async, and the next `require` in `main.ts` would run before
+  it resolved, which is exactly the ordering this section is about protecting.
+  Nothing short of a runtime shape-check could make the lazy version's types
+  trustworthy, and weighed against that, full static typing won — `errors/reporting.ts`
+  keeps the SDK's real types with nothing narrowed and nothing guarded, at the
+  cost the dashboard avoids. `SentryModule.forRoot()` in `app.module.ts` stays
+  conditional on a DSN regardless, since gating which array a real, already-typed
+  reference lands in costs nothing to keep.
 
-Measured after: with no DSN the api boots with **0** `@sentry/*` modules in
-`require.cache` (from 548) and the dashboard serves a render with **0** loaded
-(from 538), worth ~34 MB of api heap and ~49 MB of dashboard RSS. With a DSN, the
-api still loads the SDK first — ahead of pg, mongodb and `@nestjs/core` — with the
-Nest, Fastify, Postgres, Mongo, Http and both global-sink integrations present,
-and an error still arrives with its tags intact.
+Measured: with no DSN the dashboard serves a render with **0** `@sentry/*`
+modules loaded (from 538, ~49 MB of RSS), while the api still loads all 548
+either way. With a DSN, the api's SDK still loads first — ahead of pg, mongodb
+and `@nestjs/core` — with the Nest, Fastify, Postgres, Mongo, Http and both
+global-sink integrations present, and an error still arrives with its tags
+intact, exactly as before this section describes a change.
 
 ---
 
