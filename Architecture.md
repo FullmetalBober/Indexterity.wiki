@@ -2485,7 +2485,15 @@ SIGTERM until the runtime SIGKILLs.
   prune --docker` regenerates the lockfile with no `dev: true` markers, so npm
   reads the whole graph as production and ships typescript, drizzle-kit,
   @rolldown and esbuild. Measured, that was 284 MB of node_modules for 5 MB of
-  application code; the images are now api 375 MB and all-in-one 559 MB.
+  application code.
+- **The base is `node:26-alpine`**, which after the above is most of each image:
+  181 MB against `node:26-slim`'s 252, so 71 MB off all three. A base swap rather
+  than a musl rebuild, because the shipped api tree holds no `.node` files at all —
+  checked on the built image. What had to be *tested* rather than reasoned about is
+  the resolver: this product dials customer clusters by hostname and
+  `mongodb+srv://` is an SRV lookup, so all three mongo majors' integration suites
+  were run on musl through a real `mongodb+srv://` string (D76). The images are now
+  api **303 MB**, web **193 MB** and all-in-one **487 MB**.
 - **`apps/agent/Dockerfile`** — the distributable agent (phase 2).
 - **docker-compose** (dev) — `postgres` + `api` + `web` + `worker`, with **hot
   reload** via bind mounts and Turbo watch. PostgreSQL runs in compose. No proxy
