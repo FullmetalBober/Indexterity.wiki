@@ -2486,6 +2486,17 @@ SIGTERM until the runtime SIGKILLs.
   reads the whole graph as production and ships typescript, drizzle-kit,
   @rolldown and esbuild. Measured, that was 284 MB of node_modules for 5 MB of
   application code.
+- **The same script takes `--build-only <name>`**, which drops that package's
+  `dependencies` too, and the all-in-one passes `@repo/web`. The distinction is
+  not dev-vs-prod but *resolves-vs-does-not*: those are real dependencies and the
+  manifest is right to list them, but this image starts the dashboard from a
+  self-contained `.output` and never resolves a module from that tree. Left in, it
+  was 185 MB — `node_modules/@tanstack` at 27.6 MB and two prebuilt lightningcss
+  bindings, gnu and musl at 9.6 MB each, one of which can never load. Its
+  node_modules is now 153 MB, the api image's number to the megabyte, because
+  every runtime package the two share is declared by the api under its own name
+  (D77). A `--build-only` name that matches no manifest is an error rather than a
+  no-op, so renaming a workspace package cannot silently restore the tree.
 - **The base is `node:26-alpine`**, which after the above is most of each image:
   181 MB against `node:26-slim`'s 252, so 71 MB off all three. A base swap rather
   than a musl rebuild, because the shipped api tree holds no `.node` files at all —
@@ -2493,7 +2504,8 @@ SIGTERM until the runtime SIGKILLs.
   the resolver: this product dials customer clusters by hostname and
   `mongodb+srv://` is an SRV lookup, so all three mongo majors' integration suites
   were run on musl through a real `mongodb+srv://` string (D76). The images are now
-  api **303 MB**, web **193 MB** and all-in-one **487 MB**.
+  api **303 MB**, web **193 MB** and all-in-one **322 MB** — the all-in-one being
+  the api image plus the 15 MB of `.output` it also serves.
 - **`apps/agent/Dockerfile`** — the distributable agent (phase 2).
 - **docker-compose** (dev) — `postgres` + `api` + `web` + `worker`, with **hot
   reload** via bind mounts and Turbo watch. PostgreSQL runs in compose. No proxy
