@@ -1,5 +1,14 @@
 # Connecting a cluster: the MongoDB user Indexterity needs
 
+> **SQL Server?** Sections below are MongoDB. For SQL Server, the login needs
+> `VIEW SERVER STATE` (usage counters) and `VIEW DATABASE STATE` on every user
+> database to analyze, plus database-level `ALTER` to apply; Query Store should
+> be ON per database for the latency gates. Both `mssql://…` and ADO
+> `Server=…;User Id=…;Password=…` strings paste straight into the same connect
+> form — the engine is detected from the string. Details, including what hide
+> means there and the version floor/ceiling:
+> [Architecture §9.3](Architecture#93-the-sql-server-adapter).
+
 Indexterity never reads your documents. Give it a dedicated user with an
 index-only role — start with analyze-only, upgrade to live-manage when you flip
 the cluster out of read-only mode.

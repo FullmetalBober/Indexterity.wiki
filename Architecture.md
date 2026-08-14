@@ -60,7 +60,7 @@ Do **not** compete on auto-create on Atlas. Compete on safe cleanup everywhere.
 | Layer | Choice | Role |
 |-------|--------|------|
 | API (control plane) | **NestJS + Fastify** | orchestration, tenancy, apply engine |
-| Engine adapters | **ports + registry** (`src/engine`, §9) | MongoDB shipped; PostgreSQL/MSSQL planned |
+| Engine adapters | **ports + registry** (`src/engine`, §9) | MongoDB and SQL Server shipped; PostgreSQL planned (#35) |
 | Web (dashboard) | **TanStack Start** + **shadcn/ui** | dashboard UI |
 | Auth | **better-auth** | GitHub OAuth + email/password, and the `organization` plugin for tenancy (§9.3) |
 | ORM / migrations | **Drizzle** | Postgres schema + migrations |
@@ -802,22 +802,30 @@ sits behind two ports plus a session factory (`apps/api/src/engine/ports.ts`):
 
 The analysis core (`src/analysis`) is pure and engine-neutral; the jobs, the
 connection pool, and the API speak only the ports. MongoDB
-(`src/mongo/adapter.ts`) is the shipped reference adapter. Vocabulary stays
-MongoDB-flavored ("database", "collection") — relational adapters map their
-terms (schema, table) rather than the codebase adopting a
-lowest-common-denominator vocabulary.
+(`src/mongo/adapter.ts`) is the reference adapter; SQL Server
+(`src/mssql/adapter.ts`) is the second, and proved the ports honest — it
+shipped as one directory plus one registry line, with the only core change
+being a new counter-reset rule every engine benefits from (§9.3). Vocabulary
+stays MongoDB-flavored ("database", "collection") — relational adapters map
+their terms (a SQL Server "collection" is `schema.table`) rather than the
+codebase adopting a lowest-common-denominator vocabulary. The engine of a
+pasted connection string is detected from its scheme
+(`src/engine/registry.ts`, `detectEngine`): `mongodb://` vs `mssql://` vs ADO
+`Server=…` are disjoint, so the connect form needs no engine picker.
 
-### 9.1 Planned adapter mapping
+### 9.1 Adapter mapping
 
-| Port concept | MongoDB (shipped) | PostgreSQL (planned) | SQL Server (planned) |
+| Port concept | MongoDB (shipped) | SQL Server (shipped) | PostgreSQL (planned, #35) |
 |---|---|---|---|
-| Usage stats | `$indexStats` | `pg_stat_user_indexes.idx_scan` | `sys.dm_db_index_usage_stats` |
-| Sizes + row counts | `$collStats storageStats` | `pg_relation_size` / `pg_stat_user_tables` | `sys.dm_db_partition_stats` |
-| Read/write latency | `$collStats latencyStats` | `pg_stat_statements` aggregated per table | Query Store runtime stats |
-| Workload shapes | `$queryStats` / profiler | `pg_stat_statements` normalized queries | Query Store query texts |
-| Reversible hide | `collMod hidden: true` | **none native** (see capabilities) | `ALTER INDEX … DISABLE` (re-enable = `REBUILD`) |
-| Online create | `createIndex` | `CREATE INDEX CONCURRENTLY` | `WITH (ONLINE = ON)` |
-| Scoped user | `createRole` + `createUser` | `CREATE ROLE` + `pg_monitor` + index DDL grants | `CREATE LOGIN/USER` + `VIEW SERVER STATE` + `ALTER` |
+| Usage stats | `$indexStats` | `sys.dm_db_index_usage_stats` (reads = seeks+scans+lookups) | `pg_stat_user_indexes.idx_scan` |
+| Counter start (`since`) | `accesses.since`, per member | `sqlserver_start_time` + the ops-went-backwards rule (§9.3) | restart of the stats collector |
+| Sizes + row counts | `$collStats storageStats` | `sys.dm_db_partition_stats` | `pg_relation_size` / `pg_stat_user_tables` |
+| Read/write latency | `$collStats latencyStats` | Query Store runtime stats, attributed per table by plan-XML match | `pg_stat_statements` aggregated per table |
+| Workload shapes | `$queryStats` / profiler | none in v1 — drop-side only (§9.3) | `pg_stat_statements` normalized queries |
+| Hinted indexes | `hint()` in `$queryStats` | `WITH (INDEX(…))` in statement texts + forced Query Store plans | none native |
+| Reversible hide | `collMod hidden: true` | `ALTER INDEX … DISABLE` (undo = `REBUILD`; §9.3) | **none native** (see capabilities) |
+| Online create | `createIndex` | `WITH (ONLINE = ON)` where the edition has it | `CREATE INDEX CONCURRENTLY` |
+| Scoped user | `createRole` + `createUser` | planned: `CREATE LOGIN/USER` + `VIEW SERVER STATE` + `ALTER` | `CREATE ROLE` + `pg_monitor` + index DDL grants |
 
 ### 9.2 Capability flags
 
@@ -825,13 +833,86 @@ lowest-common-denominator vocabulary.
 check a flag instead of assuming MongoDB semantics deep in the pipeline:
 
 - **`hideIndexes`** — the safety pipeline's observe stage rides on cheap,
-  reversible invisibility. SQL Server has an analogue (`DISABLE`, undone by a
-  rebuild — reversible but not free). PostgreSQL has none: its adapter will
+  reversible invisibility. SQL Server's is `DISABLE`, with the asymmetry and
+  the guarded index classes in §9.3. PostgreSQL has none: its adapter will
   need an alternative observe mechanism (extended stats-only observation
   before an irreversible `DROP INDEX CONCURRENTLY`, with the undo path being
   a scripted recreate from the rollback token).
 - **`provisionScopedUsers`** — admin-string onboarding (§10.1). Each engine's
-  provisioning is inherently engine-specific commands/SQL.
+  provisioning is inherently engine-specific commands/SQL. MongoDB only,
+  today; the SQL Server adapter connects as-is.
+
+### 9.3 The SQL Server adapter
+
+Everything below was measured on a live SQL Server 2022 (CU24) before the
+adapter was written — the numbers are from that probe (#36).
+
+**Hide is `ALTER INDEX … DISABLE`, and only for plain nonclustered rowstore
+indexes.** DISABLE is a metadata-only flip (4 ms on a 500k-row index) that
+deallocates the b-tree: the observe window costs nothing — the disk is already
+freed and writes stop maintaining the index — where a hidden MongoDB index
+keeps paying for both. The undo is `REBUILD`, which costs a full index build
+(measured at parity with `CREATE INDEX` on the same data), `ONLINE` on
+Enterprise/Developer, Azure SQL and Managed Instance, offline under a
+schema-mod lock elsewhere. So the hide is instant and the undo is exact but
+not instant — acceptable because unhide is the rare path (a regression, an
+owner cancel, an offboard). The executor structurally refuses the classes for
+which DISABLE is destructive, all of which are `isNeverDrop` upstream anyway:
+
+- a **clustered** index — the whole table goes offline (Msg 8655 on every query);
+- a **primary key** — every referencing foreign key is silently disabled with it,
+  and re-enabling is a rebuild plus per-FK `WITH CHECK CHECK CONSTRAINT`;
+- any **unique** index — uniqueness stops being enforced while disabled
+  (a duplicate insert succeeded in the probe), after which the re-enabling
+  rebuild itself fails on the duplicates.
+
+**The counter-reset trap is real on current versions.** `ALTER INDEX REBUILD`
+zeroes the index's row in `sys.dm_db_index_usage_stats` — verified on 2022
+CU24 — and nothing `since`-like moves, because the service did not restart.
+Index-rebuild maintenance jobs are routine in SQL Server shops, so a busy
+index would read as dead the week after every rebuild. The fix is
+engine-neutral: `countersRestartedDuring` (`src/analysis/classify.ts`) now
+also distrusts any member whose cumulative ops **decreased** between two
+snapshots — a cumulative counter cannot shrink, so one that did restarted.
+`since` itself is `sqlserver_start_time` (restarts wipe the whole DMV; an
+absent row is zero-since-start), converted to UTC server-side.
+
+**Query Store is the durable signal.** It survives restarts (verified), which
+the plan cache (`sys.dm_exec_query_stats`) does not, so per-table read/write
+latency comes from Query Store runtime stats: executions and average duration
+summed over every plan whose XML names the table (`Schema="[s]" Table="[t]"`
+— the attribute adjacency is stable and probed), split read/write on the
+plan's `StatementType`. Two honest caveats the gates already tolerate:
+size-based cleanup can retire old intervals, and a hard crash loses the last
+unflushed interval (15 minutes by default). Where Query Store is off, latency
+reads as zeros — the regression gates then answer UNOBSERVABLE rather than
+guessing — and diagnose reports it as the WORKLOAD-tier check with the
+`ALTER DATABASE … SET QUERY_STORE = ON` remedy.
+
+**Connection strings** are accepted in both shapes customers paste: URL
+(`mssql://user:pass@host:1433/db?encrypt=strict`, also `sqlserver://`) and ADO
+(`Server=host,1433;Database=db;User Id=u;Password=p`), parsed by the adapter's
+own parser so the network guard vets exactly the host the driver dials. TLS
+maps narrower than MongoDB's three checkboxes: `insecure` ⇒ `Encrypt=false`,
+`allowInvalidCertificates` ⇒ `TrustServerCertificate=true`, and
+`allowInvalidHostnames` alone is refused with the box to tick instead — the
+driver validates hostnames as part of certificate validation and cannot skip
+one without the other. Encryption defaults ON when the string says nothing.
+
+**Versions**: floor 2016 (13.x — Query Store arrives there; older is past
+end-of-life), tested ceiling 2022 (16.x, the probed release). Newer refuses
+with `ALLOW_UNTESTED_MSSQL_VERSION=true` as the operator escape hatch, same
+shape as MongoDB's.
+
+**v1 limits, on purpose:** create-side signals are empty (no workload shapes,
+no `sys.dm_db_missing_index_*` — the missing-index DMVs are famously
+over-eager and need the workload engine's recurrence and cost gates first;
+they are also wiped by restarts and index DDL). One "member" per cluster —
+an Availability Group's readable secondaries keep their own usage stats and
+are follow-up work, as is scoped-login provisioning. Indexes the b-tree model
+does not describe (columnstore, XML, spatial, full-text, hypothetical) are
+invisible to the pipeline rather than mis-modelled, and INCLUDE columns are
+not yet part of the spec the redundancy reasoning compares.
 
 ## 10. Security
 
