@@ -821,7 +821,7 @@ pasted connection string is detected from its scheme
 | Counter start (`since`) | `accesses.since`, per member | `sqlserver_start_time` + the ops-went-backwards rule (§9.3) | restart of the stats collector |
 | Sizes + row counts | `$collStats storageStats` | `sys.dm_db_partition_stats` | `pg_relation_size` / `pg_stat_user_tables` |
 | Read/write latency | `$collStats latencyStats` | Query Store runtime stats, attributed per table by plan-XML match | `pg_stat_statements` aggregated per table |
-| Workload shapes | `$queryStats` / profiler | none in v1 — drop-side only (§9.3) | `pg_stat_statements` normalized queries |
+| Workload shapes | `$queryStats` / profiler | Query Store plan XML — structured predicates, sorts, embedded missing-index suggestions (§9.3) | `pg_stat_statements` normalized queries |
 | Hinted indexes | `hint()` in `$queryStats` | `WITH (INDEX(…))` in statement texts + forced Query Store plans | none native |
 | Reversible hide | `collMod hidden: true` | `ALTER INDEX … DISABLE` (undo = `REBUILD`; §9.3) | **none native** (see capabilities) |
 | Online create | `createIndex` | `WITH (ONLINE = ON)` where the edition has it | `CREATE INDEX CONCURRENTLY` |
@@ -904,15 +904,43 @@ end-of-life), tested ceiling 2022 (16.x, the probed release). Newer refuses
 with `ALLOW_UNTESTED_MSSQL_VERSION=true` as the operator escape hatch, same
 shape as MongoDB's.
 
-**v1 limits, on purpose:** create-side signals are empty (no workload shapes,
-no `sys.dm_db_missing_index_*` — the missing-index DMVs are famously
-over-eager and need the workload engine's recurrence and cost gates first;
-they are also wiped by restarts and index DDL). One "member" per cluster —
-an Availability Group's readable secondaries keep their own usage stats and
-are follow-up work, as is scoped-login provisioning. Indexes the b-tree model
-does not describe (columnstore, XML, spatial, full-text, hypothetical) are
-invisible to the pipeline rather than mis-modelled, and INCLUDE columns are
-not yet part of the spec the redundancy reasoning compares.
+**Workload shapes (#201)** come from Query Store PLANS, not statement text:
+showplan XML is machine-emitted with a structured grammar — `Compare/CompareOp`
+for predicates, `SeekPredicateNew/SeekKeys` for the equality-prefix/range
+split, `OrderByColumn` for in-memory sorts, every `ColumnReference` naming its
+database, schema and table — so shapes fall out of a tree walk with no T-SQL
+parsing. Facts the implementation rests on, all observed live on 2022:
+
+- Query Store groups by TEXT, so literal variants of one shape arrive as
+  separate query_ids; shapes are merged by their extracted key. Trivial plans
+  get auto-parameterized server-side, which erases literals — the `constants`
+  enrichment is therefore best-effort, exactly like mongo's `$queryStats`.
+- Plans embed the server's own `<MissingIndexes>` suggestion. It is folded in
+  as an ordinary QueryShape carried by the plan's execution counts, so the
+  workload engine's recurrence and cost gates apply to it unchanged — and the
+  standalone missing-index DMVs (wiped by restarts and by index DDL) are never
+  read at all.
+- An index build is recorded as an INTERNAL "insert … select" plan — a full
+  scan feeding a sort, which would read as a phantom missing-index signal for
+  every index the pipeline itself builds. `is_internal_query = 0` keeps the
+  server's own work out of the workload.
+- Query Store records a query in the database it RAN in, not the one it read;
+  plan parsing filters object references by database so a cross-database plan
+  cannot mis-attribute to a same-named local table. A workload issued entirely
+  from another database's context is visible when THAT database is analyzed.
+- New databases default to `QUERY_CAPTURE_MODE = AUTO`, which skips
+  insignificant one-off statements — aligned with the recurrence gates, and
+  index DDL on a table can additionally remove its auto-parameterized trivial
+  queries from the store (observed). Rare-but-recurring queries appear once
+  they repeat.
+
+**v1 limits, on purpose:** one "member" per cluster — an Availability Group's
+readable secondaries keep their own usage stats and are follow-up work, as are
+scoped-login provisioning, the server-health probe, and the delete-pattern
+advisory. Indexes the b-tree model does not describe (columnstore, XML,
+spatial, full-text, hypothetical) are invisible to the pipeline rather than
+mis-modelled, and INCLUDE columns are not yet part of the spec the redundancy
+reasoning compares.
 
 ## 10. Security
 
