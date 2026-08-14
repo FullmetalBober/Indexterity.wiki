@@ -900,9 +900,14 @@ driver validates hostnames as part of certificate validation and cannot skip
 one without the other. Encryption defaults ON when the string says nothing.
 
 **Versions**: floor 2016 (13.x — Query Store arrives there; older is past
-end-of-life), tested ceiling 2022 (16.x, the probed release). Newer refuses
-with `ALLOW_UNTESTED_MSSQL_VERSION=true` as the operator escape hatch, same
-shape as MongoDB's.
+end-of-life), tested ceiling 2025 (17.x). Both 2022 (16.0 CU24) and 2025
+(17.0.4075) were probed live and behave identically on every load-bearing
+semantic — including the REBUILD counter reset, which 2025 still performs.
+2025's new index types (VECTOR = type 8, JSON = type 9) fall outside the
+rowstore filter and stay invisible to the pipeline by design. Newer than 2025
+refuses with `ALLOW_UNTESTED_MSSQL_VERSION=true` as the operator escape hatch,
+same shape as MongoDB's; CI runs the adapter suite against both supported
+series so the ceiling stays tested rather than trusted.
 
 **Workload shapes (#201)** come from Query Store PLANS, not statement text:
 showplan XML is machine-emitted with a structured grammar — `Compare/CompareOp`
