@@ -129,6 +129,36 @@ Revoke the provisioned user whenever you like: `db.dropUser("idx_…")` in
 `admin`. Disconnecting the cluster hands you that exact command, because by then
 the control plane no longer holds credentials that could run it.
 
+### SQL Server
+
+The same offer, with SQL Server's own vocabulary. An admin string that can
+create logins gets you an `idx_…` **login**, granted exactly what the connect
+form probes and nothing else:
+
+| Grant | Scope | What it is for |
+| --- | --- | --- |
+| `VIEW SERVER STATE` | server | `sys.dm_db_index_usage_stats` — the usage counters |
+| `VIEW DATABASE STATE` | each database | sizes, row counts, Query Store |
+| `ALTER` | each **schema** that owns tables | the index DDL: disable, rebuild, create, drop |
+
+`ALTER` is granted per schema rather than per database on purpose: database-wide
+`ALTER` would also let the login create, alter and drop *tables* anywhere in that
+database, and SQL Server has no index-only permission to grant instead (there is
+no `ALTER ANY INDEX` at any scope). **No `SELECT` anywhere** — the login cannot
+read a row of your data, and the server is what enforces that.
+
+Making the offer needs three things of the string you paste, and the preflight
+names whichever is missing: `ALTER ANY LOGIN` (create the login), `ALTER ANY
+USER` in each database (create its user), and `CONTROL SERVER` (grant it
+`VIEW SERVER STATE` — a login that lacks this creates the login and then fails
+at the grant, so it is checked up front). `sysadmin` carries all three.
+
+**A database created after provisioning is not covered**, because its grants did
+not exist when the login was made. Nothing is silent about it: the connect
+form's checks turn red and name that database, and re-running the provisioning
+with an admin string fixes it. Same for a brand-new *schema* in an existing
+database.
+
 ## 4. Sharded clusters
 
 Connect to the `mongos`. Stats aggregate across shards, and each collection's

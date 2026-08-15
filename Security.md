@@ -331,6 +331,13 @@ see the decision log's open items.
 `find` on `system.profile` and `config.collections` alone. The admin string used
 to create it is used once and never persisted.
 
+The SQL Server login is the same promise in that engine's terms: `VIEW SERVER
+STATE`, `VIEW DATABASE STATE`, and `ALTER` on each schema that owns tables — no
+`SELECT`, so a plain read of a customer table comes back as Msg 229. `ALTER` is
+scoped to schemas rather than to the database because database-wide `ALTER`
+would also permit dropping tables, and SQL Server offers no index-only
+permission to ask for instead.
+
 An engine that asked for `read` would be simpler and is the thing this product
 cannot afford to do, so the role is asserted in an integration test rather than
 documented and trusted.
