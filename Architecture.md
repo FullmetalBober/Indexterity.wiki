@@ -157,7 +157,7 @@ the deepest test coverage.
 | Type | Trigger | Risk |
 |------|---------|------|
 | `DROP_UNUSED` | ~0 ops over the observation model | medium |
-| `DROP_REDUNDANT` | index is a prefix of another, options compatible | medium |
+| `DROP_REDUNDANT` | index is a prefix of another, options compatible, and everything it covers is carried by the survivor | medium |
 | `MERGE` | two indexes replaceable by one superset | medium |
 | `CREATE` | workload needs it (phase 2 — needs profiler) | low (additive) |
 | `UPDATE` | extend an index to a wider key set, or narrow it to a shorter one | low |
@@ -415,6 +415,14 @@ that does more than accelerate queries:
 - A **unique** `{a:1}` is *not* redundant against a non-unique `{a:1, b:1}` — it
   enforces a constraint. Same for differing `partialFilterExpression`, `collation`,
   `sparse`, TTL, or index type (text/geo/wildcard).
+- The survivor must carry every column the victim **covered**. SQL Server
+  indexes can hold non-key columns (`INCLUDE`) that answer a query from the
+  index alone, so a longer key list is not automatically a wider index:
+  `(customer_id) INCLUDE (total)` answers `SELECT total WHERE customer_id = ?`
+  and `(customer_id, status)` cannot answer it at all — 6 logical reads against
+  1124, measured on 2022 over 200k rows. `coversIncludes` checks the victim's
+  includes against the survivor's keys *and* includes, and gates the unique
+  advisory and the re-order replacement as well as the drop (D80).
 
 `MERGE` is the inverse: when two indexes are each partially useful, propose a single
 superset index that covers both, then retire the two — via the same apply pipeline.
@@ -944,8 +952,17 @@ readable secondaries keep their own usage stats and are follow-up work, as are
 scoped-login provisioning, the server-health probe, and the delete-pattern
 advisory. Indexes the b-tree model does not describe (columnstore, XML,
 spatial, full-text, hypothetical) are invisible to the pipeline rather than
-mis-modelled, and INCLUDE columns are not yet part of the spec the redundancy
-reasoning compares.
+mis-modelled.
+
+`INCLUDE` columns are read (`sys.index_columns` reports them as `key_ordinal 0`
+/ `is_included_column 1`, ordered by `index_column_id`, which is the order they
+were declared in) and carried on `IndexSpec.include` — through the stored
+snapshot, the undo's `rebuildOptions`, and the re-order carry-over — so a
+covering index is never proposed for a drop against one that covers less, and
+never rebuilt as something narrower than it was. §6.4 has the rule. What is
+still not modelled: two indexes with the SAME keys where one's includes are a
+superset of the other's, which is legal, wasteful, and a finding of its own
+rather than a guard on this one.
 
 ## 10. Security
 
