@@ -947,12 +947,25 @@ parsing. Facts the implementation rests on, all observed live on 2022:
   queries from the store (observed). Rare-but-recurring queries appear once
   they repeat.
 
-**v1 limits, on purpose:** one "member" per cluster — an Availability Group's
-readable secondaries keep their own usage stats and are follow-up work, as are
-scoped-login provisioning, the server-health probe, and the delete-pattern
-advisory. Indexes the b-tree model does not describe (columnstore, XML,
-spatial, full-text, hypothetical) are invisible to the pipeline rather than
-mis-modelled.
+**v1 limits, on purpose:** scoped-login provisioning, the server-health probe
+and the delete-pattern advisory are follow-up work. Indexes the b-tree model
+does not describe (columnstore, XML, spatial, full-text, hypothetical) are
+invisible to the pipeline rather than mis-modelled.
+
+**Availability Groups.** Every replica the group names is a member, the same way
+a replica set's are (D81). `sys.dm_db_index_usage_stats` counts what its own
+instance served, so a readable secondary's reporting traffic is invisible from
+the primary — measured on a two-node group: three reads run on the secondary
+report `user_seeks = 3` there and `0` on the primary. Discovery reads
+`sys.availability_replicas` and NOT a join to
+`sys.dm_hadr_availability_replica_states`, because on a secondary that DMV holds
+only the local replica's row and the join would discover nothing; each replica
+reports its own role from its own connection instead. Members are dialled at
+their `read_only_routing_url` with `ApplicationIntent=ReadOnly` — a replica set
+to `ALLOW_CONNECTIONS = READ_ONLY` refuses a plain connection with Msg 978 even
+for a three-part read from another database. A replica that allows no
+connections, or that has no routing URL (its instance name is not an address),
+is named in the roster as `refused` rather than guessed at.
 
 `INCLUDE` columns are read (`sys.index_columns` reports them as `key_ordinal 0`
 / `is_included_column 1`, ordered by `index_column_id`, which is the order they
