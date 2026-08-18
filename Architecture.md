@@ -2778,6 +2778,22 @@ minutes IS a fifteen-minute pass — and that is a latency question, not a safet
 one, since the observe windows are measured in days. Ten to fifteen minutes is
 the sensible floor.
 
+**The burst worker never talks to the api** — it opens `DATABASE_URL` and nothing
+else — so the api may sit at zero indefinitely without stalling the pipeline, and
+scales to one the ordinary way: on a request, when somebody opens the dashboard.
+The corollary is that the scheduler has to be able to run a PROCESS. A service
+that can only ping a URL cannot drive burst mode, because there is deliberately
+no endpoint that runs a tick: every api route only `add_job`s, a tick can take
+minutes against a 30-60s request timeout, and a host that scales to zero may
+freeze the container the moment a response is sent. `RUN_WORKER=true` on a
+scale-to-zero api is the wrong substitute — graphile-worker's cron only fires
+while the process is alive, so the schedule would run for whatever fraction of
+the day somebody happened to be browsing, which is the silent stall this whole
+mode exists to remove.
+
+It also means on-demand work inherits the tick interval: the collect button and
+an approval enqueue, and nothing drains them until the next tick.
+
 With the SSE listener now lazy (§14.9, D87), a burst install holds **no**
 postgres connection at all between ticks: the worker is a process that only
 exists while a tick runs, and an api with nobody watching it opens nothing. That
