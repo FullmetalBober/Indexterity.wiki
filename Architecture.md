@@ -2778,6 +2778,34 @@ minutes IS a fifteen-minute pass — and that is a latency question, not a safet
 one, since the observe windows are measured in days. Ten to fifteen minutes is
 the sensible floor.
 
+**One deployment with an external clock (#227).** `RUN_WORKER` and `RUN_CRONJOB`
+are two questions that used to be one flag: the first is "does this process
+EXECUTE jobs", the second is "does it decide WHEN they are due". Conflated, the
+only way to drive the schedule from outside was to stop running jobs too — which
+is why an external clock previously meant a second process. Split, the missing
+combination appears: `RUN_WORKER=true` with `RUN_CRONJOB=false` is a single api
+that runs the pipeline on a clock somebody else owns.
+
+`POST /api/internal/tick` is that clock's way in, and its shape is the decision.
+**It only ENQUEUES.** Draining inside the request is what an HTTP trigger could
+not solve — a pass takes minutes against request timeouts of 30-60s, and a host
+that scales to zero may freeze the container the moment a response is sent — so
+the endpoint writes the rows and returns in milliseconds, and the api's own
+runner picks them up through `LISTEN "jobs:insert"` the instant they land. That
+also inverts burst mode's trade: on-demand work is no longer deferred to the
+next tick, because the runner is resident.
+
+Idempotence came for free rather than being designed. `claimDuePasses` already
+claimed against a pass's OCCURRENCE in `worker_watermarks` (D86), so a hundred
+calls inside one bucket enqueue at most one `scheduleApply`, with
+`dispatchToAllClusters` deduping again per cluster and task underneath — no lock,
+and no new anti-abuse machinery. `CRON_TRIGGER_SECRET` is REQUIRED at boot when
+`RUN_CRONJOB=false`, because that endpoint is then the only thing that can start
+a pass and a deployment without it is a pipeline that is silently dead; it is
+compared in constant time over a SHA-256 of both sides, since `timingSafeEqual`
+throws on a length mismatch and throwing on the wrong length leaks the length
+(D88).
+
 **The burst worker never talks to the api** — it opens `DATABASE_URL` and nothing
 else — so the api may sit at zero indefinitely without stalling the pipeline, and
 scales to one the ordinary way: on a request, when somebody opens the dashboard.
