@@ -411,7 +411,16 @@ e.g. `{a:1}` is covered by `{a:1, b:1}`. But prefix match alone is not sufficien
 the classifier must confirm **option compatibility**, or it will drop something
 that does more than accelerate queries:
 
-- Sort direction of the shared prefix keys must match.
+- Sort direction of the shared prefix keys must match **or be uniformly
+  inverted**. Both engines serve a sort from a b-tree when the ordering it needs
+  is the key pattern *or its exact full reverse*, so `(a DESC, b DESC, c ASC)`
+  already covers `(a ASC, b ASC)` — measured identically on SQL Server 2022 CU26
+  and mongod 8.2.9 with only the wide index present (`ORDER BY a` and
+  `ORDER BY a, b` plan with no Sort, walked backward). It is all-or-nothing
+  across the prefix and never per key: a MIXED requirement such as
+  `ORDER BY a, b DESC` is the one case no walk produces and sorts on both, so a
+  per-key reading would propose dropping a load-bearing index. Unordered key
+  types (text/hashed/2dsphere) have no reverse and need an identical key (D83).
 - A **unique** `{a:1}` is *not* redundant against a non-unique `{a:1, b:1}` — it
   enforces a constraint. Same for differing `partialFilterExpression`, `collation`,
   `sparse`, TTL, or index type (text/geo/wildcard).
@@ -833,7 +842,9 @@ pasted connection string is detected from its scheme
 | Hinted indexes | `hint()` in `$queryStats` | `WITH (INDEX(…))` in statement texts + forced Query Store plans | none native |
 | Reversible hide | `collMod hidden: true` | `ALTER INDEX … DISABLE` (undo = `REBUILD`; §9.3) | **none native** (see capabilities) |
 | Online create | `createIndex` | `WITH (ONLINE = ON)` where the edition has it | `CREATE INDEX CONCURRENTLY` |
-| Scoped user | `createRole` + `createUser` | planned: `CREATE LOGIN/USER` + `VIEW SERVER STATE` + `ALTER` | `CREATE ROLE` + `pg_monitor` + index DDL grants |
+| Scoped user | `createRole` + `createUser` | `CREATE LOGIN/USER` + `VIEW SERVER STATE` + `VIEW DATABASE STATE` + `ALTER` per schema (§9.3) | `CREATE ROLE` + `pg_monitor` + index DDL grants |
+| Server health | `serverStatus` counters | `sys.dm_os_performance_counters` + `sys.dm_os_waiting_tasks`, on different thresholds (§9.3) | `pg_stat_database` / `pg_stat_bgwriter` |
+| Age-based purge | recurring `deleteMany({ts: {$lt}})` in the profiler | recurring `DELETE … WHERE ts < …` in Query Store plans (§9.3) | `pg_stat_statements` DELETE shapes |
 
 ### 9.2 Capability flags
 
@@ -947,10 +958,59 @@ parsing. Facts the implementation rests on, all observed live on 2022:
   queries from the store (observed). Rare-but-recurring queries appear once
   they repeat.
 
-**v1 limits, on purpose:** scoped-login provisioning, the server-health probe
-and the delete-pattern advisory are follow-up work. Indexes the b-tree model
-does not describe (columnstore, XML, spatial, full-text, hypothetical) are
-invisible to the pipeline rather than mis-modelled.
+**Shipped since v1:** scoped-login provisioning (#203), the server-health probe
+(#205) and the purge advisory (#206) — the three follow-ups this section used to
+list. Indexes the b-tree model does not describe (columnstore, XML, spatial,
+full-text, hypothetical) remain invisible to the pipeline rather than
+mis-modelled.
+
+**Server health (#205)** has no single command behind it — there is no
+`serverStatus` here — so it is assembled from `sys.dm_os_performance_counters`
+(cumulative work counters) and `sys.dm_os_waiting_tasks` (the instantaneous
+queue), both covered by the `VIEW SERVER STATE` the scoped login already holds.
+Two of the counters an obvious reading would reach for do not survive a live
+server: `Sort Warnings/sec` **does not exist** on Linux SQL Server, and
+`Range Scans/sec` moves for an ordinary singleton seek (500 seeks moved it by
+exactly 500), so it is not a scanning signal. What works is
+`Page lookups / Index Searches` as the docs-walked-per-index-key analogue —
+measured 3.01 on a seeking workload, which is the b-tree descent and therefore
+flat as a table grows, against 66.6 when full scans dominated the same table.
+The spill signal is `Workfiles Created/sec`. The queue is **classified, not
+counted**: the waiting-task DMV holds 33 background threads on an idle
+container, so `COUNT(*)` would report a healthy server as permanently critical;
+filtering to `LCK_M_S`/`LCK_M_IS`/`PAGEIOLATCH_SH` reads 0 idle and 3 under
+three deliberately blocked readers. Thresholds are therefore per engine —
+docs-per-key 100/1000 becomes 20/200, sorts 250/2500 becomes 20/500 (a tempdb
+spill is strictly worse and rarer than an in-memory sort, so the bar goes DOWN),
+and the scan floor doubles because `Full Scans/sec` counts a three-row lookup
+table identically. Two traps: the counters are served from a snapshot that
+refreshes on its own schedule, so two reads inside one tick return identical
+values for Index Searches, Page lookups and Range Scans while Full Scans moves
+eagerly — the probe's five-second gap is now load-bearing rather than a
+convenience. And the counters are matched on `counter_name` alone, because a
+NAMED instance publishes them under `MSSQL$<name>:Access Methods` and filtering
+on the object name would read every counter as zero on exactly the deployments
+most likely to be real.
+
+**The purge advisory (#206)** keeps mongo's SIGNAL and changes its
+RECOMMENDATION, because SQL Server has no TTL index to recommend. A recurring
+age-based DELETE with no index leading with the date predicate scans the table
+and holds locks for the whole pass, which is the job that makes a table
+unavailable at night — so the advisory recommends the supporting index, and
+above ten million rows names the partitioned **sliding window** as the better
+answer. It is advisory on both engines for opposite reasons: mongo's because a
+TTL index deletes data and the engine never builds one, this one because
+partitioning is a schema change no index tool should make on its own. Extraction
+needs TWO plan shapes, both captured live: an unindexed purge puts the predicate
+in `<Compare CompareOp="LT">`, and an indexed one moves it into
+`<EndRange ScanType="LT">` with `RangeColumns`/`RangeExpressions` — reading only
+the first would make the pattern vanish the moment somebody added the index,
+which is precisely when the table is big enough for the partitioning half to
+matter. Retention is an ENRICHMENT: of three purge dialects measured, the
+parameterised `WHERE created_at < @cutoff` — what an ORM or a stored procedure
+sends — carries no cutoff at all, so `medianRetentionSeconds` is nullable and
+the advisory says the window is not visible rather than rendering a missing
+number as "≈ 1 day".
 
 **Availability Groups.** Every replica the group names is a member, the same way
 a replica set's are (D81). `sys.dm_db_index_usage_stats` counts what its own
@@ -2668,6 +2728,39 @@ identical in all three; only the packaging differs.
 | `single-pod` | one pod, an **api container and a web container**, the dashboard reaching the api over `127.0.0.1` | api, web |
 | `single-container` | one pod, **one container**: both processes under a supervisor that is PID 1 | all-in-one |
 
+**Burst mode is a fourth shape, and it is not a chart value (#212).** The
+resident runner holds a permanent `LISTEN` connection and a cron, both of which
+need a process that outlives the intervals they describe — so on a host that
+sleeps when idle, or a database that suspends its compute, the pipeline does not
+slow down, it **stops**: hidden indexes overrun their observe windows and drops
+stall mid-pipeline. Turn the runner off (`RUN_WORKER=false`, `worker.enabled=false`)
+and have any external scheduler run one tick — `node apps/api/dist/worker-once.js`.
+A tick works out what became due, enqueues it, drains the queue, and exits
+non-zero on failure, which is the only error channel a process with no supervisor
+has. `runOnce()` picks up the per-cluster jobs those passes fan out **inside the
+same run**, to any depth — measured on postgres 17 with graphile-worker 0.17.3
+before the design was committed to, because without it a tick would dispatch and
+exit before executing anything.
+
+A pass is claimed against its most recent **occurrence**, not against an elapsed
+interval, and that one choice buys three properties: two crons firing a minute
+apart compute the same occurrence so only one claim wins (no lock); a host that
+slept through eleven buckets owes ONE run per pass rather than eleven; and
+`retention` stays on 03:00 with the weekly digest on Monday 09:00, which an
+interval reading would have drifted to whenever the scheduler first got round to
+it. Staleness is the tick interval — a five-minute pass ticked every fifteen
+minutes IS a fifteen-minute pass — and that is a latency question, not a safety
+one, since the observe windows are measured in days. Ten to fifteen minutes is
+the sensible floor.
+
+Deliberately **not** a chart CronJob: the audience is the host that sleeps, and
+Kubernetes does not. It also forced the alert cooldown out of the worker's memory
+and into `worker_watermarks`, since a tick is a whole process — on a
+fifteen-minute cron an in-memory window is empty 96 times a day, and a cluster
+unreachable since Tuesday would mail its owners 96 times (D86). That change
+applies to every topology, and retires the single-replica caveat the resident
+runner carried.
+
 **What makes this cheap is §14.5.** The dashboard server already answers `/api`
 by forwarding it, so one origin is a property of the app rather than of the
 deployment — which means merging the tiers needs no routing change. The `-api`
@@ -2734,7 +2827,11 @@ frees, so the symptom of a wrong number here is slow, not broken.
 **graphile-worker's own pool and poll.** Its defaults were `maxPoolSize: 10` and
 `pollInterval: 2000` — seven idle backends reserved for nothing, and a query
 against `_private_jobs` 30 times a minute. The pool is now `WORKER_CONCURRENCY +
-2`, derived so raising concurrency cannot starve the queue, and the poll is 10s.
+2`, derived so raising concurrency cannot starve the queue, and the poll is 10s —
+now `WORKER_POLL_INTERVAL_MS` rather than a constant (D72, revised), because the
+reasoning below prices a postgres you host and metered postgres pays per round
+trip: 10s is ~260k idle round trips a month, 60s is ~43k. Zero is refused, since
+graphile-worker reads it as spin rather than as "never poll".
 That is safe because polling is the FALLBACK, not the mechanism: `add_job` runs
 `pg_notify('jobs:insert', …)` and the runner holds `LISTEN "jobs:insert"`, so
 anything enqueued — the dashboard's collect button included — still starts at once.
@@ -2825,7 +2922,7 @@ convenience — it is what the deployment already does.
 | Process | Adds | Because |
 |---|---|---|
 | `migrate` | `DATABASE_URL`, `LOG_LEVEL`, `SENTRY_*`, `NODE_ENV` | The Helm pre-install hook gives that Job `DATABASE_URL` and nothing else, so a schema demanding more would fail every install |
-| `worker` | `MASTER_KEY`, `MASTER_KEY_VERSION`, the cluster-dialling guards, `SMTP_*`, `METRICS_*`, plans, `WORKER_CONCURRENCY` | It unseals stored credentials to reach a customer's cluster |
+| `worker` | `MASTER_KEY`, `MASTER_KEY_VERSION`, the cluster-dialling guards, `SMTP_*`, `METRICS_*`, plans, `WORKER_CONCURRENCY`, `WORKER_POLL_INTERVAL_MS` | It unseals stored credentials to reach a customer's cluster |
 | `api` | `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `WEB_ORIGIN`, `API_PORT`, the rate limits, `SIGNUP_MODE`, `TRUST_PROXY`, `RUN_WORKER` | Only the api serves HTTP and auth. The chart's worker Deployment sets none of them |
 
 `MASTER_KEY` on the worker is the one that changed behaviour. A worker booted
