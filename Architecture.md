@@ -2640,6 +2640,31 @@ session — LISTEN binds to the session), and fans out in memory to its own
 subscribers. `RUN_WORKER=true` single-container installs take the same path;
 the NOTIFY just arrives where it was sent.
 
+**That connection is LAZY, and it is the last thing that made an idle api hold a
+database open (#223).** It used to be opened in `onApplicationBootstrap` and held
+for the life of the process — defensible while the api was assumed always-on, and
+the whole remaining problem once burst mode made the worker cron-driven, because
+it was then measurably the ONLY thing an idle api held. With `RUN_WORKER=false`,
+forty seconds idle and no dashboard open, `pg_stat_activity` showed exactly one
+client backend, `idle` on `ClientRead`, running `listen cluster_events`: the
+request pool and better-auth's pool both release their idle clients, and the
+cluster-connection sweeper is lazy and `unref`'d. It now opens on the first
+subscriber and closes thirty seconds after the last one leaves — same measurement
+after: **zero** backends, with the api still answering `/api/health`.
+
+Thirty seconds rather than zero because a stream is capped at five minutes so
+ownership is re-checked (above), so every open dashboard re-subscribes on a
+schedule; tearing the session down on each last-unsubscribe would rebuild the
+LISTEN every five minutes per dashboard, which is more churn than the eager
+listener ever caused. What makes disconnecting SAFE is a property the design
+already had: events sent while the listener is down are lost deliberately, since
+an event is a nudge to refetch and `staleTime` covers gaps — so a listener that
+is down loses exactly what one that is not yet up loses, and both were already
+correct. The claim is asserted against `pg_stat_activity` in the integration
+suite rather than against the service's own view of itself, and the
+nothing-at-boot case runs first in the file on purpose: any case that subscribes
+leaves the session up for its grace window (D87).
+
 The events are **signals, not state**: `{ kind, task }`, no rows. The client
 answers one with `queryClient.invalidateQueries` on the keys that pass actually
 moves (`lib/queries/live.ts` — the mapping is a pure function with a test per
@@ -2752,6 +2777,12 @@ it. Staleness is the tick interval — a five-minute pass ticked every fifteen
 minutes IS a fifteen-minute pass — and that is a latency question, not a safety
 one, since the observe windows are measured in days. Ten to fifteen minutes is
 the sensible floor.
+
+With the SSE listener now lazy (§14.9, D87), a burst install holds **no**
+postgres connection at all between ticks: the worker is a process that only
+exists while a tick runs, and an api with nobody watching it opens nothing. That
+is what makes a database which suspends on idle actually suspend, rather than
+merely being asked to.
 
 Deliberately **not** a chart CronJob: the audience is the host that sleeps, and
 Kubernetes does not. It also forced the alert cooldown out of the worker's memory
