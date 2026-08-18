@@ -69,13 +69,13 @@ Do **not** compete on auto-create on Atlas. Compete on safe cleanup everywhere.
 | Lint/format | **Biome** | one tool, strict |
 | API contracts | **oRPC** (`@orpc/contract` + `@orpc/nest` + OpenAPILink client) | typed contracts shared api ↔ web ↔ agent, zod 4 |
 | Data fetching (web) | **TanStack Query** (+ `@tanstack/react-router-ssr-query`) | every read and every write; the ssr-query package carries the cache across SSR (§14.2) |
-| Live updates (web) | **SSE** — an oRPC `eventIterator` route, postgres `NOTIFY` between worker and api | a worker pass lands on the dashboard without a reload, as invalidations of the same keys (§14.9) |
+| Live updates (web) | **SSE** — an oRPC `eventIterator` route, postgres `NOTIFY` from the pipeline's writes | a pipeline pass lands on the dashboard without a reload, as invalidations of the same keys (§14.9) |
 | Forms (web) | **TanStack Form** + shadcn `Field` | every form, validated against the api's own zod input schemas (§14.6) |
 | Tables (web) | **TanStack Table v9** + **TanStack Virtual** + shadcn `Table` | sorting and filtering for all three dashboard tables; the long ones virtualize, and the api caps what it sends them (§14.7, D47) |
 | Charts (web) | **TanStack Charts** (pre-1.0, wrapped) | the latency line charts; replaced recharts (§14.8) |
 | Job queue | **graphile-worker** | Postgres-backed jobs (no Redis) |
 | Crypto | **@noble/ciphers** | envelope encryption for secrets |
-| Metrics | **OpenTelemetry** (`@opentelemetry/sdk-metrics` + Prometheus exporter, wired once in `packages/metrics`) | api, worker and web each scraped on their own port (§15.2); alerts ship with the chart (§15.3) |
+| Metrics | **OpenTelemetry** (`@opentelemetry/sdk-metrics` + Prometheus exporter, wired once in `packages/metrics`) | api and web each scraped on their own port (§15.2); alerts ship with the chart (§15.3) |
 | Container | **Docker** | separate api/web images, an all-in-one image for hosts with no pods (§15.0), compose for dev |
 
 Postgres stores **our** state. The databases we manage are the customers'
@@ -1037,6 +1037,18 @@ still not modelled: two indexes with the SAME keys where one's includes are a
 superset of the other's, which is legal, wasteful, and a finding of its own
 rather than a guard on this one.
 
+**The plan parse yields.** A suggest pass reads up to 5,000 Query Store plans
+per database and parses each one's showplan XML. That is ~1.6 s of CPU, and
+until #230 it was 1.6 s of *blocked event loop* — 1652 ms measured as the
+lateness of a timer due every 10 ms, which is what an in-flight HTTP request
+waits, and the pipeline now runs in the process that serves HTTP. Both plan
+passes hand the loop back every 100 rows (`mssql/chunk.ts`), taking the worst
+stall to 28 ms; chunk 500 still stalled 147 ms and chunk 25 bought only 16 ms
+more. This is interleaving, not parallelism: the CPU cost is unchanged, it
+simply stops being a window in which nothing else is served. A unit test parses
+5,000 plans and fails if the worst stall passes 250 ms, because losing that
+yield breaks no other assertion in the suite.
+
 ## 10. Security
 
 ### 10.1 Index-only MongoDB role — no data-row access
@@ -1132,7 +1144,7 @@ and probe clients — and none of them said anything about transport, so
 `mongodb+srv://` customers were encrypted by accident of the scheme while a
 pasted `mongodb://host:27017/db` sent SCRAM and every collection name in the
 clear. A guard in `guardDial` beside the address check would not have been
-enough on its own: the worker never goes through the controller — `jobs/
+enough on its own: the pipeline never goes through the controller — `jobs/
 connection-pool.ts` opens the STORED string — so onboarding-only enforcement
 stops new plaintext clusters and lets every existing one keep dialling forever.
 `guardDial` does call it, but only so onboarding can refuse with the reason
@@ -1969,9 +1981,9 @@ is the stream that *invalidates* — §14.9 — and caches nothing):
 | `org` | `getOrg` | member/role/invite changes, a rename, **and creating or deleting a cluster** |
 | `orgs` | `listOrgs` | a rename |
 | `my-invites` | `listMyInvites` | accepting or declining one |
-| `recommendations` | `listRecommendations` | approve, undo, un-hide; the worker's events (§14.9) |
-| `roi` | `getRoi` | approve, undo, un-hide; the worker's events |
-| `activity` | `listActions` | approve, undo, un-hide; the worker's events |
+| `recommendations` | `listRecommendations` | approve, undo, un-hide; the pipeline's events (§14.9) |
+| `roi` | `getRoi` | approve, undo, un-hide; the pipeline's events |
+| `activity` | `listActions` | approve, undo, un-hide; the pipeline's events |
 | `latency` | `getLatency` | nothing a user does — a landed collect |
 | `latency-series` | `getLatencySeries` | nothing a user does — a landed collect |
 | `collections` | `getCollections` | nothing a user does — a landed collect |
@@ -2615,8 +2627,8 @@ repaint the ones beside it.
 ### 14.9 Live updates (SSE)
 
 The dashboard used to change only when the reader reloaded or a mutation
-invalidated a key — a worker pass that produced new recommendations was
-invisible until then. It follows the worker live now, and the whole feature is
+invalidated a key — a pipeline pass that produced new recommendations was
+invisible until then. It follows the pipeline live now, and the whole feature is
 two small mechanisms glued to what already existed:
 
 **One stream per shown cluster.** `listClusterEvents` is a contract procedure
@@ -2630,22 +2642,21 @@ hearing a cluster on the same clock as the session cookie cache (§10). The
 client treats a clean end as routine and reconnects at the floor delay; only
 failures back off, and a 401/403/404 ends the subscription for good.
 
-**Postgres NOTIFY between the processes.** The worker is a separate deployment,
-so an in-memory emitter would emit into the wrong process and silently reach
-nobody — the exact failure mode the alert cooldown already documents. The
-transport is the one dependency both processes already share (D10): the worker
-runs `pg_notify('cluster_events', …)` right after the state it announces, every
-api replica holds one dedicated `LISTEN` connection (a `pg.Client`, not a pooled
+**Postgres NOTIFY between the replicas.** An in-memory emitter would emit into
+one process and silently reach the subscribers of another, so the transport is
+the one dependency every replica already shares (D10): the pipeline runs
+`pg_notify('cluster_events', …)` right after the state it announces, every api
+replica holds one dedicated `LISTEN` connection (a `pg.Client`, not a pooled
 session — LISTEN binds to the session), and fans out in memory to its own
-subscribers. `RUN_WORKER=true` single-container installs take the same path;
-the NOTIFY just arrives where it was sent.
+subscribers. In a single replica the NOTIFY simply arrives on the process that
+sent it.
 
 **That connection is LAZY, and it is the last thing that made an idle api hold a
 database open (#223).** It used to be opened in `onApplicationBootstrap` and held
 for the life of the process — defensible while the api was assumed always-on, and
-the whole remaining problem once burst mode made the worker cron-driven, because
-it was then measurably the ONLY thing an idle api held. With `RUN_WORKER=false`,
-forty seconds idle and no dashboard open, `pg_stat_activity` showed exactly one
+the whole remaining problem once the schedule stopped needing a resident
+process, because it was then measurably the ONLY thing an idle api held. Forty
+seconds idle and no dashboard open, `pg_stat_activity` showed exactly one
 client backend, `idle` on `ClientRead`, running `listen cluster_events`: the
 request pool and better-auth's pool both release their idle clients, and the
 cluster-connection sweeper is lazy and `unref`'d. It now opens on the first
@@ -2664,6 +2675,33 @@ correct. The claim is asserted against `pg_stat_activity` in the integration
 suite rather than against the service's own view of itself, and the
 nothing-at-boot case runs first in the file on purpose: any case that subscribes
 leaves the session up for its grace window (D87).
+
+
+**A transaction-pooled `DATABASE_URL` breaks all of this silently, so the api
+refuses to boot on one (#233).** PgBouncer, Supavisor and Neon's `-pooler`
+endpoint accept `LISTEN` and then land the listener and the notifier on
+different backends: the statement succeeds, the notification never arrives,
+nothing errors. Measured on a real Neon project — same project, same
+credentials, only the host differing — pooled lost the NOTIFY and direct
+delivered it, with `max_connections` reading 901 on both; measured again against
+PgBouncer 1.25.2 in front of postgres 18, where `pool_mode=transaction` lost it
+and `pool_mode=session` delivered it. The property that breaks is transaction
+pooling, not a proxy in the path — and the pooler buys nothing in exchange,
+since this app holds roughly ten connections at defaults. What it costs is this
+whole section: the panels fall back to `staleTime` with no polling fallback in
+the client.
+
+So `main.ts` runs a `NOTIFY` round trip before serving anything
+(`db/notify-probe.ts`): `LISTEN` a throwaway channel on one dedicated client,
+`pg_notify` from a second, wait two seconds, close both — open-probe-close,
+because #223 made the listener lazy precisely so an idle api holds zero
+sessions. Three attempts with a short backoff, so a restarting postgres is a
+slow boot rather than a crashloop, and the refusal distinguishes "connected,
+LISTEN accepted, nothing arrived" from "never got a connection", because those
+call for opposite actions. The hostname (`-pooler`) is only ever a hint; the
+round trip is the test. `DATABASE_URL` is thereby validated twice: as a string
+by the schema, then PROVEN at boot — a pooled URL is well-formed and still
+wrong (D89).
 
 The events are **signals, not state**: `{ kind, task }`, no rows. The client
 answers one with `queryClient.invalidateQueries` on the keys that pass actually
@@ -2736,105 +2774,81 @@ SIGTERM until the runtime SIGKILLs.
   api **303 MB**, web **193 MB** and all-in-one **322 MB** — the all-in-one being
   the api image plus the 15 MB of `.output` it also serves.
 - **`apps/agent/Dockerfile`** — the distributable agent (phase 2).
-- **docker-compose** (dev) — `postgres` + `api` + `web` + `worker`, with **hot
+- **docker-compose** (dev) — `postgres` + `api` + `web`, with **hot
   reload** via bind mounts and Turbo watch. PostgreSQL runs in compose. No proxy
   container: the web server answers `/api` itself (§14.5), so `localhost:3000`
   is one origin without one.
 
 ### 15.0 Topology — how the same code is packaged
 
-Three Deployments is the right shape for a fleet and more than a self-hosted
-install needs, so the chart's `topology` value chooses between them. The code is
-identical in all three; only the packaging differs.
+The api runs the whole job pipeline itself (#231, #232): no resident runner, no
+`LISTEN "jobs:insert"`, no separate worker process. The chart's `topology` value
+only decides how the two workloads are packaged; the code is identical in each.
 
 | `topology` | Installed | Images |
 |---|---|---|
-| `split` (default) | three Deployments — api, web and worker roll and scale independently | api, web |
-| `single-pod` | one pod, an **api container and a web container**, the dashboard reaching the api over `127.0.0.1` | api, web |
+| `split` (default) | two Deployments — api and web roll and scale independently | api, web |
 | `single-container` | one pod, **one container**: both processes under a supervisor that is PID 1 | all-in-one |
 
-**Burst mode is a fourth shape, and it is not a chart value (#212).** The
-resident runner holds a permanent `LISTEN` connection and a cron, both of which
-need a process that outlives the intervals they describe — so on a host that
-sleeps when idle, or a database that suspends its compute, the pipeline does not
-slow down, it **stops**: hidden indexes overrun their observe windows and drops
-stall mid-pipeline. Turn the runner off (`RUN_WORKER=false`, `worker.enabled=false`)
-and have any external scheduler run one tick — `node apps/api/dist/worker-once.js`.
-A tick works out what became due, enqueues it, drains the queue, and exits
-non-zero on failure, which is the only error channel a process with no supervisor
-has. `runOnce()` picks up the per-cluster jobs those passes fan out **inside the
-same run**, to any depth — measured on postgres 17 with graphile-worker 0.17.3
-before the design was committed to, because without it a tick would dispatch and
-exit before executing anything.
+**One tick function, two triggers (#229).** The schedule is occurrence
+arithmetic (`BURST_SCHEDULE`, `duePasses`), and a tick is `claimDuePasses` —
+enqueue what became due — followed by one `runOnce({ pgPool })` drain against
+the api's own pool. `runOnce()` picks up the per-cluster jobs those passes fan
+out **inside the same run**, to any depth — measured on postgres 17 with
+graphile-worker 0.17.3 before the design was committed to, because without it a
+tick would dispatch and exit before executing anything. Two things trigger it:
+
+- **An in-process interval, default on (`RUN_CRONJOB=true`).** A plain 30-second
+  `setInterval` — deliberately not a cron library, because the occurrence maths
+  does the timing and the timer only has to be finer-grained than the tightest
+  pass (five minutes). One tick fires at boot, so a fresh install collects at
+  once and a host that slept catches up immediately — owing exactly ONE run per
+  pass, however long the sleep. Replicas are safe: a pass is claimed against its
+  occurrence in `worker_watermarks`, so concurrent tickers dispatch each
+  occurrence exactly once, which is what retired the chart's old one-replica
+  cap.
+- **`POST /api/internal/tick` (`RUN_CRONJOB=false`),** for an external clock.
+  The request runs the same tick — claim, enqueue, **drain** — because nothing
+  LISTENs any more: if this request did not drain, nothing would. It is bounded
+  at 25 seconds, under the 30-60 s platform proxy floors: past the deadline the
+  response says `"drained": false` while the drain carries on in-process, and
+  pinging again resumes the remaining queue without duplicating anything — a
+  partially drained queue is a RESUMABLE state, because occurrences are claimed
+  and jobs are keyed. `CRON_TRIGGER_SECRET` is REQUIRED at boot in this mode:
+  the endpoint is then the only thing that can start a pass, and a deployment
+  without it is a pipeline that is silently dead. The token is compared in
+  constant time over a SHA-256 of both sides, since `timingSafeEqual` throws on
+  a length mismatch and throwing on the wrong length leaks the length (D88).
 
 A pass is claimed against its most recent **occurrence**, not against an elapsed
-interval, and that one choice buys three properties: two crons firing a minute
-apart compute the same occurrence so only one claim wins (no lock); a host that
-slept through eleven buckets owes ONE run per pass rather than eleven; and
-`retention` stays on 03:00 with the weekly digest on Monday 09:00, which an
-interval reading would have drifted to whenever the scheduler first got round to
-it. Staleness is the tick interval — a five-minute pass ticked every fifteen
-minutes IS a fifteen-minute pass — and that is a latency question, not a safety
-one, since the observe windows are measured in days. Ten to fifteen minutes is
-the sensible floor.
+interval, and that one choice buys three properties: two triggers firing a
+minute apart compute the same occurrence so only one claim wins (no lock); a
+host that slept through eleven buckets owes ONE run per pass rather than eleven;
+and `retention` stays on 03:00 with the weekly digest on Monday 09:00, which an
+interval reading would have drifted (D86).
 
-**One deployment with an external clock (#227).** `RUN_WORKER` and `RUN_CRONJOB`
-are two questions that used to be one flag: the first is "does this process
-EXECUTE jobs", the second is "does it decide WHEN they are due". Conflated, the
-only way to drive the schedule from outside was to stop running jobs too — which
-is why an external clock previously meant a second process. Split, the missing
-combination appears: `RUN_WORKER=true` with `RUN_CRONJOB=false` is a single api
-that runs the pipeline on a clock somebody else owns.
+**Hosts that sleep are a supported topology, with the caveats named.** On a host
+that sleeps when idle, or a database that suspends its compute, a resident
+schedule does not slow down — it stops. The external clock is the answer: any
+scheduler that can POST with a bearer header drives the pipeline in
+request-sized bites, and the work happens *inside* the request window, which is
+exactly what a platform that freezes the container after the response needs. The
+one loss on such a platform is the post-deadline tail of a long drain — a frozen
+mid-flight job waits out graphile-worker's lock before retrying — so a ping
+cadence of a few minutes keeps that tail short. Ticked every fifteen minutes, a
+five-minute pass IS a fifteen-minute pass; that is a latency question, not a
+safety one, since the observe windows are measured in days.
 
-`POST /api/internal/tick` is that clock's way in, and its shape is the decision.
-**It only ENQUEUES.** Draining inside the request is what an HTTP trigger could
-not solve — a pass takes minutes against request timeouts of 30-60s, and a host
-that scales to zero may freeze the container the moment a response is sent — so
-the endpoint writes the rows and returns in milliseconds, and the api's own
-runner picks them up through `LISTEN "jobs:insert"` the instant they land. That
-also inverts burst mode's trade: on-demand work is no longer deferred to the
-next tick, because the runner is resident.
+On-demand work rides the same tick: the collect button and an approval enqueue,
+and the next drain — at most 30 seconds away with the interval, or the ping
+cadence without it — picks them up.
 
-Idempotence came for free rather than being designed. `claimDuePasses` already
-claimed against a pass's OCCURRENCE in `worker_watermarks` (D86), so a hundred
-calls inside one bucket enqueue at most one `scheduleApply`, with
-`dispatchToAllClusters` deduping again per cluster and task underneath — no lock,
-and no new anti-abuse machinery. `CRON_TRIGGER_SECRET` is REQUIRED at boot when
-`RUN_CRONJOB=false`, because that endpoint is then the only thing that can start
-a pass and a deployment without it is a pipeline that is silently dead; it is
-compared in constant time over a SHA-256 of both sides, since `timingSafeEqual`
-throws on a length mismatch and throwing on the wrong length leaks the length
-(D88).
-
-**The burst worker never talks to the api** — it opens `DATABASE_URL` and nothing
-else — so the api may sit at zero indefinitely without stalling the pipeline, and
-scales to one the ordinary way: on a request, when somebody opens the dashboard.
-The corollary is that the scheduler has to be able to run a PROCESS. A service
-that can only ping a URL cannot drive burst mode, because there is deliberately
-no endpoint that runs a tick: every api route only `add_job`s, a tick can take
-minutes against a 30-60s request timeout, and a host that scales to zero may
-freeze the container the moment a response is sent. `RUN_WORKER=true` on a
-scale-to-zero api is the wrong substitute — graphile-worker's cron only fires
-while the process is alive, so the schedule would run for whatever fraction of
-the day somebody happened to be browsing, which is the silent stall this whole
-mode exists to remove.
-
-It also means on-demand work inherits the tick interval: the collect button and
-an approval enqueue, and nothing drains them until the next tick.
-
-With the SSE listener now lazy (§14.9, D87), a burst install holds **no**
-postgres connection at all between ticks: the worker is a process that only
-exists while a tick runs, and an api with nobody watching it opens nothing. That
-is what makes a database which suspends on idle actually suspend, rather than
-merely being asked to.
-
-Deliberately **not** a chart CronJob: the audience is the host that sleeps, and
-Kubernetes does not. It also forced the alert cooldown out of the worker's memory
-and into `worker_watermarks`, since a tick is a whole process — on a
-fifteen-minute cron an in-memory window is empty 96 times a day, and a cluster
-unreachable since Tuesday would mail its owners 96 times (D86). That change
-applies to every topology, and retires the single-replica caveat the resident
-runner carried.
+With the SSE listener lazy (§14.9, D87) and no interval (`RUN_CRONJOB=false`),
+an idle api holds **no** postgres connection at all and issues no queries: a
+database which suspends on idle actually suspends, rather than merely being
+asked to. The alert cooldown lives in `worker_watermarks` rather than process
+memory for the same family of reasons — restarts and replicas cannot re-mail a
+cluster's owners on every tick of a bad day (D86).
 
 **What makes this cheap is §14.5.** The dashboard server already answers `/api`
 by forwarding it, so one origin is a property of the app rather than of the
@@ -2881,37 +2895,25 @@ the seam — for a container count that is already one.
 Sockets are a resource the same way memory is, and both defaults here were the
 library's rather than a decision.
 
-**Postgres. Three pools live in one api process** — the request pool
-(`DatabaseService`), the jobs' pool, and better-auth's — and `new Pool({
-connectionString })` was accepting pg's default of 10 for each, so the process was
-entitled to thirty backends. Each backend costs memory on the *database* server,
-and a self-hosted postgres ships `max_connections=100`. `max` is now a required
-argument to `createDatabase`, from `PG_POOL_MAX` (5) for the long-lived pools and 2
-for the one-shot commands (`migrate`, `rotate-key`, `set-plan`).
+**Postgres. Two pools live in one api process** — the request pool
+(`DatabaseService`, which the tick's drains share since #231) and better-auth's —
+and `new Pool({ connectionString })` was accepting pg's default of 10 for each.
+Each backend costs memory on the *database* server, and a self-hosted postgres
+ships `max_connections=100`. `max` is a required argument to `createDatabase`,
+from `PG_POOL_MAX` (5) for the long-lived pools and 2 for the one-shot commands
+(`migrate`, `rotate-key`, `set-plan`).
 
-**They stay three, and that is the interesting part.** Merging them behind a shared
-registry was the first instinct and it is wrong: one pool lets a slow report starve
-a sign-in of a connection, and three pools of five is fewer connections than one of
-ten anyway. Bulkheads are the reason, not an accident. graphile-worker's own pool
-stays separate for a harder reason — it holds a long-lived `LISTEN` connection, so
-sharing would tie up a slot permanently.
+**They stay separate, and that is the interesting part.** Merging them behind a
+shared registry was the first instinct and it is wrong: one pool lets a slow
+report starve a sign-in of a connection. Bulkheads are the reason, not an
+accident. The drain is capped at `min(WORKER_CONCURRENCY, PG_POOL_MAX - 1)` for
+the same reason from the other side — a drain at full fan-out must never be able
+to starve every request of a connection at once.
 
 Too low is latency rather than failure: pg queues a request until a connection
-frees, so the symptom of a wrong number here is slow, not broken.
-
-**graphile-worker's own pool and poll.** Its defaults were `maxPoolSize: 10` and
-`pollInterval: 2000` — seven idle backends reserved for nothing, and a query
-against `_private_jobs` 30 times a minute. The pool is now `WORKER_CONCURRENCY +
-2`, derived so raising concurrency cannot starve the queue, and the poll is 10s —
-now `WORKER_POLL_INTERVAL_MS` rather than a constant (D72, revised), because the
-reasoning below prices a postgres you host and metered postgres pays per round
-trip: 10s is ~260k idle round trips a month, 60s is ~43k. Zero is refused, since
-graphile-worker reads it as spin rather than as "never poll".
-That is safe because polling is the FALLBACK, not the mechanism: `add_job` runs
-`pg_notify('jobs:insert', …)` and the runner holds `LISTEN "jobs:insert"`, so
-anything enqueued — the dashboard's collect button included — still starts at once.
-Only work that becomes due by the clock waits, and the tightest schedule in the
-crontab is five minutes.
+frees, so the symptom of a wrong number here is slow, not broken. There is no
+idle poll left to price (D72, revised): the pipeline drains on a tick, and
+between ticks nothing queries the jobs table at any interval.
 
 **MongoDB. `maxPoolSize` was unset, so the driver took its own default of 100 per
 client** — and a session is held per connected cluster (`jobs/connection-pool.ts`,
@@ -2926,8 +2928,9 @@ own.
 
 **How the database reaches the job pipeline** is the wiring question underneath all
 of this. It used to be a module-level `jobDb()` singleton that fifteen call sites
-reached into; it is now an argument — `startWorker(db)` → `createTaskList(db)` → each
-entrypoint — so the pool's lifetime belongs to whoever composed the worker rather
+reached into; it is now an argument — `createTaskList(db)` at the composition
+root → each task — so the pool's lifetime belongs to whoever composed the
+pipeline rather
 than to whichever module was imported first. `createAuth` likewise takes a `db`
 instead of building one, which is what moves "auth gets its own pool" to a place a
 reader can see it. `ClusterTaskDeps` deliberately does **not** carry the database:
@@ -2997,10 +3000,10 @@ convenience — it is what the deployment already does.
 | Process | Adds | Because |
 |---|---|---|
 | `migrate` | `DATABASE_URL`, `LOG_LEVEL`, `SENTRY_*`, `NODE_ENV` | The Helm pre-install hook gives that Job `DATABASE_URL` and nothing else, so a schema demanding more would fail every install |
-| `worker` | `MASTER_KEY`, `MASTER_KEY_VERSION`, the cluster-dialling guards, `SMTP_*`, `METRICS_*`, plans, `WORKER_CONCURRENCY`, `WORKER_POLL_INTERVAL_MS` | It unseals stored credentials to reach a customer's cluster |
-| `api` | `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `WEB_ORIGIN`, `API_PORT`, the rate limits, `SIGNUP_MODE`, `TRUST_PROXY`, `RUN_WORKER` | Only the api serves HTTP and auth. The chart's worker Deployment sets none of them |
+| `worker` | `MASTER_KEY`, `MASTER_KEY_VERSION`, the cluster-dialling guards, `SMTP_*`, `METRICS_*`, plans, `WORKER_CONCURRENCY` | The pipeline's subset. The process it named is gone (#232); it survives as what the `rotate-key` CLI validates — credentials without the HTTP half |
+| `api` | `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `WEB_ORIGIN`, `API_PORT`, the rate limits, `SIGNUP_MODE`, `TRUST_PROXY`, `RUN_CRONJOB`, `CRON_TRIGGER_SECRET` | Only the api serves HTTP and auth — and it validates the pipeline's variables too, since it runs the jobs |
 
-`MASTER_KEY` on the worker is the one that changed behaviour. A worker booted
+`MASTER_KEY` is the one whose placement changed behaviour. A process booted
 without it used to start cleanly and fail at the **first job that opened a
 cluster** — a decrypt error inside `jobs/cluster-connection.ts`, hours after the
 deploy that caused it. `MASTER_KEY_VERSION` is cross-checked against the keys
@@ -3009,7 +3012,7 @@ new row with a key the deployment does not have, which is the rotation's one
 unrecoverable mistake (§10.4).
 
 Validation happens in a side-effect module imported first by the entrypoint
-(`src/env.api.ts`, `src/env.worker.ts`), not in a call inside `bootstrap()`:
+(`src/env.api.ts`), not in a call inside `bootstrap()`:
 every import of an entrypoint is evaluated before the first statement of its
 body, and `auth/index.ts` asks for its values while it is being imported. A
 misconfiguration prints its report and exits 1 rather than unwinding as an
@@ -3090,10 +3093,9 @@ chart with none of the variables after it.
 ### 15.2 Metrics
 
 OpenTelemetry instruments, exported to Prometheus on a **second port** — 9464 by
-default, `METRICS_PORT`, opt-in via `METRICS_ENABLED`. All three workloads serve
-their own `/metrics`; the chart adds a named port to the api and web Services, a
-headless Service for the worker (its only one — nothing calls the worker), and an
-optional ServiceMonitor for each. In a merged topology the dashboard's listener
+default, `METRICS_PORT`, opt-in via `METRICS_ENABLED`. Both workloads serve
+their own `/metrics`; the chart adds a named port to the api and web Services and
+an optional ServiceMonitor for each. In a merged topology the dashboard's listener
 moves to 9465 — one network namespace, one port each — while both Services go on
 publishing 9464, so nothing that scrapes them has to know (§15.0).
 
@@ -3113,34 +3115,34 @@ there, so module initialisation order does the rest. The instruments themselves
 stay in the apps (`apps/api/src/metrics`, `apps/web/src/lib/metrics`), because
 what to measure is not shared — only how to export it.
 
-**The three workloads report disjoint sets**, because each can only answer for
+**The two workloads report disjoint sets**, because each can only answer for
 what it sees:
 
-| the api | the worker | the web server |
-|---|---|---|
-| HTTP requests and durations by route *pattern* — never the resolved URL, or one series per cluster id | job outcomes and durations off graphile-worker's own events (`success` / `retry` / `dead_letter`) | document render time per route pattern, and every response including the ones the api never hears about |
-| Everything read from the control-plane database on collection: clusters, recommendations by state and type, queue depth per task, dead-letter backlog, age of the oldest unclaimed job | per-cluster tick outcomes, the unreachable-cluster count, regression-gate verdicts, drops executed | the api measured from the other end of the network (`status="unreachable"` when it never answered), which matters because the loaders swallow api failures into an empty panel |
-
-With `RUN_WORKER=true` there is one process for the first two and it serves both
-halves.
+| the api | the web server |
+|---|---|
+| HTTP requests and durations by route *pattern* — never the resolved URL, or one series per cluster id; job outcomes and durations off graphile-worker's own events (`success` / `retry` / `dead_letter`) | document render time per route pattern, and every response including the ones the api never hears about |
+| Everything read from the control-plane database on collection: clusters, recommendations by state and type, queue depth per task, dead-letter backlog, age of the oldest unclaimed job; per-cluster tick outcomes, the unreachable-cluster count, regression-gate verdicts, drops executed | the api measured from the other end of the network (`status="unreachable"` when it never answered), which matters because the loaders swallow api failures into an empty panel |
 
 Three decisions inside that are not obvious:
 
-- **The queue gauges are read from `graphile_worker.jobs`, not counted in the
-  worker.** Counters in the worker reset when it restarts and report nothing at
-  all when there is no worker running — which is the state most worth alerting
+- **The queue gauges are read from `graphile_worker.jobs`, not counted at
+  execution.** Counters in a process reset when it restarts and report nothing
+  at all when nothing is draining — which is the state most worth alerting
   on. A job's state is a function of its columns (`attempts >= max_attempts` is
   the dead letter, `locked_at` is running), so it is one grouped query.
 - **Observable instruments for anything that describes state.** A label set that
   stops existing — the last cluster of an engine disconnected, a task drained —
   stops being reported, instead of freezing at its final value the way a gauge
   written as things change would.
-- **The unreachable-cluster count lives in the worker's memory.** Sound for the
-  same reason the alert cooldown is (§13, one replica by design), and it is the
-  only place the answer exists: an unreachable cluster is a *handled* condition
-  (§7.4.1), so the tick succeeds and no queue counter ever sees it. The
-  dispatcher passes the current fleet on every fan-out, so a cluster offboarded
-  while unreachable is forgotten rather than counted forever.
+- **The unreachable-cluster count lives in process memory, per replica.** It is
+  the only place the answer exists: an unreachable cluster is a *handled*
+  condition (§7.4.1), so the tick succeeds and no queue counter ever sees it.
+  With the replica cap lifted (#232) the set is eventually consistent across
+  pods — any replica may drain any cluster's next task, so a stale entry
+  refreshes within a few passes, and the fleet alert is a ratio with a 15 m
+  hold rather than a zero-tolerance count. The dispatcher passes the current
+  fleet on every fan-out, so a cluster offboarded while unreachable is
+  forgotten rather than counted forever.
 
 On the web side, two more:
 
@@ -3184,7 +3186,7 @@ together.
 Three of them are the reason this is in the chart rather than left to whoever
 deploys it, because the obvious rule is wrong:
 
-- **`increase()` cannot see a dead process.** When the worker stops, its series go
+- **`increase()` cannot see a dead process.** When the pipeline stops, its series go
   stale — and a stale series matches no `== 0` comparison, so the intuitive
   "no successes in 30 minutes" rule is silent in precisely the worst case.
   `absent_over_time(indexterity_clusters_unreachable[10m])` is what fires, keyed on
@@ -3217,21 +3219,16 @@ would answer them again somewhere the chart's alerts cannot see. Tracing,
 profiling, Sentry's own metrics and session replay are therefore all off; what is
 wired is error reporting and nothing else.
 
-**Two projects, split by deployable rather than by workload.** The api and the
-worker share one: they are one image, one release and one body of code —
-`jobs/`, `analysis/` and the drizzle layer are reachable from both, so a fault
-there is a single issue that a per-workload split would file twice — and
-`RUN_WORKER=true` settles it by making them one process, leaving no DSN such a
-split could correctly pick. A `service` tag tells them apart. The dashboard
-shares nothing with the api but the contract and has its own release, so it gets
-its own project. Every process reads a plain `SENTRY_DSN`; which project that is
-belongs to the deployment (`errorReporting.dsn` / `errorReporting.webDsn`, the
-second falling back to the first).
+**Two projects, split by deployable.** The api — pipeline included, one process
+since #232 — has one; the dashboard shares nothing with it but the contract and
+has its own release, so it gets its own. Every process reads a plain
+`SENTRY_DSN`; which project that is belongs to the deployment
+(`errorReporting.dsn` / `errorReporting.webDsn`, the second falling back to the
+first).
 
 | workload | reported |
 |---|---|
-| api | unhandled 500s from `AppExceptionFilter`, tagged with the request id Fastify already put in the log line and the response body |
-| worker | the dead-letter transition — one event per task that burned its last retry |
+| api | unhandled 500s from `AppExceptionFilter`, tagged with the request id Fastify already put in the log line and the response body — and the dead-letter transition, one event per task that burned its last retry |
 | web | SSR failures, through `wrapFetchWithSentry` around the existing server entry |
 
 Plus the SDK's `onUncaughtException` and `onUnhandledRejection` handlers in every
@@ -3308,13 +3305,11 @@ same request id.
 #### Initialisation order
 
 The SDK instruments modules as they are required, so anything imported before it
-is invisible to it. `main.ts` and `worker.ts` each begin with a side-effect
-import (`instrument.api.ts` / `instrument.worker.ts`) — **two entrypoints, two
-inits**, and the worker is the one that would be silently missed, which is the
-workload the whole feature exists for. `RUN_WORKER` is read directly there rather
-than through `jobs/runner.ts`, because importing that module would pull
-graphile-worker and pg in ahead of `Sentry.init` — precisely what being the first
-import prevents.
+is invisible to it. `main.ts` begins with a side-effect import
+(`instrument.api.ts`) so the init precedes every other module — the job
+pipeline's failures are the least-watched in the system, and they run in this
+same process (#232), so a reordered import would silently uninstrument exactly
+the workload the feature exists for.
 
 The dashboard initialises from **inside its module graph** rather than through
 the documented `--import instrument.server.mjs` preload. `apps/web/Dockerfile`
