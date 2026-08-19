@@ -161,6 +161,53 @@ form's checks turn red and name that database, and re-running the provisioning
 with an admin string fixes it. Same for a brand-new *schema* in an existing
 database.
 
+### Query Store, and what turning it on costs
+
+Query Store is not a permission, it is a per-database setting, and it is the only
+workload signal on SQL Server that survives a restart — read/write latency per
+table (which is what the regression gates read) and hinted-index detection both
+come from it. The connect form lists it beside the permissions for that reason, and
+when it is off it now hands you the statements rather than a sentence with an
+ellipsis in it: one `ALTER DATABASE` per database that is missing it, with a copy
+button. Run them as an owner of the server — the login Indexterity uses holds
+`ALTER` on schemas, not on the database, so it cannot enable this itself.
+
+The statements carry `MAX_STORAGE_SIZE_MB = 1000` as well as the enable, and that
+is measured rather than tasteful. On a new database:
+
+| | SQL Server 2017 | SQL Server 2022 |
+| --- | --- | --- |
+| Query Store | `OFF` | `READ_WRITE` (on by default) |
+| `QUERY_CAPTURE_MODE` | `ALL` | `AUTO` |
+| `MAX_STORAGE_SIZE_MB` | **100** | **1000** |
+| `STALE_QUERY_THRESHOLD_DAYS` | 30 | 30 |
+| `SIZE_BASED_CLEANUP_MODE` | `AUTO` | `AUTO` |
+
+A bare enable on the 2016/2017 generation therefore turns on `ALL` capture into a
+100 MB budget. When that fills, Query Store flips to `READ_ONLY` and stops
+capturing — quietly, which is the failure worth avoiding. 1000 MB is simply what
+2019 and later ship as the default, so naming it normalises the older generation
+and changes nothing on a newer server.
+
+`QUERY_CAPTURE_MODE` is deliberately left alone. `AUTO` skips trivial one-off
+statements, which is the right trade on a production server: the queries an index
+decision rests on run repeatedly, so `AUTO` captures them, and `ALL` would buy
+coverage of statements nobody is optimising at a cost you pay all day.
+
+**What it costs while it is on.** Runtime stats go to an in-memory buffer flushed
+every 15 minutes (`flush_interval_seconds` 900), aggregated into one-hour intervals
+(`interval_length_minutes` 60), kept for 30 days, inside the storage budget above
+with size-based cleanup at ~90% of it. Enabling is an online `ALTER DATABASE`: no
+restart, no exclusive lock, no detach. Overhead is a small CPU and memory cost on
+query compilation and execution paths, which is why the capture mode above matters
+more than the switch itself.
+
+Two things it will not do. It cannot be enabled on `master` or `tempdb` — which is
+why those never appear in the database list. And a **read-only replica** captures
+nothing, so on an availability group the latency signal comes from the primary;
+Query Store for secondary replicas is a 2022+ opt-in that Indexterity does not turn
+on for you.
+
 ## 4. Sharded clusters
 
 Connect to the `mongos`. Stats aggregate across shards, and each collection's
