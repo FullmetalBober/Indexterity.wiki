@@ -253,8 +253,22 @@ on each schema holding tables), so a login provisioned for a narrowed selection
 has no user at all in the databases outside it. Pick the databases *before*
 pressing "Create a scoped login and connect" — the grants are made once, from an
 admin string that is never stored, so ticking a database afterwards cannot go back
-and grant it. If you need that, grant it on the cluster yourself, or rotate to a
-string that already has what the engine needs. (MongoDB's provisioned role is
+and grant it.
+
+Adding one later is **refused rather than silently blind**: the save probes each
+newly ticked database with the credentials actually stored for the cluster and
+says which ones they cannot read. That check exists because SQL Server shows every
+login every database — `VIEW ANY DATABASE` is granted to `public`, so `sys.databases`
+lists a database the login has no user in, and reads of it then fail with Msg 916
+("The server principal … is not able to access the database … under the current
+security context"). Verified on 2022. Two ways forward, both keeping every
+measurement: grant that login access on the cluster yourself, or rotate to a
+connection string that already has what the engine needs.
+
+If access is lost *after* the tick — a user dropped, a database restored over — the
+collect skips that one database and keeps walking the rest of the cluster. It used
+to abort the entire pass on the first database it could not reach, so one
+inaccessible database cost every measurement on the cluster. (MongoDB's provisioned role is
 cluster-wide either way: it grants index *metadata* actions and explicitly
 withholds reading a document, so a database outside the selection is one we can
 list indexes on and still cannot read a row from.)
