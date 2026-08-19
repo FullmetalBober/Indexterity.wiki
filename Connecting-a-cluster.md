@@ -247,33 +247,42 @@ the same role reads as a grant. The re-check appears only when something is
 actually missing — a role that covers everything says the same thing about one
 database as about twelve.
 
-**On SQL Server it removes a privilege, not just work.** The scoped login the
-provisioner creates is granted per database (`VIEW DATABASE STATE`, plus `ALTER`
-on each schema holding tables), so a login provisioned for a narrowed selection
-has no user at all in the databases outside it. Pick the databases *before*
-pressing "Create a scoped login and connect" — the grants are made once, from an
-admin string that is never stored, so ticking a database afterwards cannot go back
-and grant it.
+**It does not narrow what a provisioned user may reach**, and that is a decision
+rather than an oversight. Let Indexterity create the login (§3) and it is granted
+across every user database that exists at that moment — on SQL Server
+`VIEW DATABASE STATE` plus `ALTER` on each schema holding tables, per database,
+because that is the only scope those permissions have. What it is never granted,
+anywhere, is `SELECT`: the login cannot read a row in any database, observed or
+not, and the server enforces that (Msg 229 on a plain `SELECT`, verified on 2022).
 
-Adding one later is **refused rather than silently blind**: the save probes each
-newly ticked database with the credentials actually stored for the cluster and
-says which ones they cannot read. That check exists because SQL Server shows every
-login every database — `VIEW ANY DATABASE` is granted to `public`, so `sys.databases`
-lists a database the login has no user in, and reads of it then fail with Msg 916
-("The server principal … is not able to access the database … under the current
-security context"). Verified on 2022. Two ways forward, both keeping every
-measurement: grant that login access on the cluster yourself, or rotate to a
-connection string that already has what the engine needs.
+The alternative was tried and reverted. Granting only where the selection pointed
+made the selection un-editable in practice: provisioning runs once, from an admin
+string that is never stored, so a login created for two databases of twelve could
+never be given the third — ticking it was a dead end with no way out inside the
+product. Keeping the two apart means "which databases do we look at" stays a
+setting you can change at any time, and "which databases could this login look at"
+was settled once, when you consented to it.
+
+**One gap remains, and it is refused rather than silent.** A database created on
+the cluster *after* the login was has no user for it, because nothing re-runs the
+grants. SQL Server will still offer that database on the settings screen — every
+login sees every row of `sys.databases`, since `VIEW ANY DATABASE` is granted to
+`public` — and every read of it fails with Msg 916 ("The server principal … is not
+able to access the database … under the current security context"). So the save
+probes each newly ticked database with the credentials actually stored and names
+the ones they cannot read. Two ways forward, both keeping every measurement: grant
+that login access on the cluster yourself, or rotate to a connection string that
+already has it.
 
 If access is lost *after* the tick — a user dropped, a database restored over — the
 collect skips that one database and keeps walking the rest of the cluster. It used
 to abort the entire pass on the first database it could not reach, so one
-inaccessible database cost every measurement on the cluster. (MongoDB's provisioned role is
-cluster-wide either way: it grants index *metadata* actions and explicitly
-withholds reading a document, so a database outside the selection is one we can
-list indexes on and still cannot read a row from.)
+inaccessible database cost every measurement on the cluster.
 
-**What happens to what was already collected.** Nothing is deleted. Measurements
+(MongoDB's provisioned role is cluster-wide for the same reason, and gives up less
+by being so: it grants index *metadata* actions and explicitly withholds reading a
+document, so a database outside the selection is one we can list indexes on and
+still cannot read a row from.) **What happens to what was already collected.** Nothing is deleted. Measurements
 for a database you untick are kept — the next collect simply stops walking it —
 and open *proposals* for it are discarded, because a proposal is a suggestion to
 change something we have stopped watching. Changes already in flight there are
