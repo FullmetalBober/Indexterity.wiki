@@ -2904,6 +2904,35 @@ On-demand work rides the same tick: the collect button and an approval enqueue,
 and the next drain — at most 30 seconds away with the interval, or the ping
 cadence without it — picks them up.
 
+**Every drain first releases locks a dead worker is still holding (#253).**
+graphile-worker serialises per NAMED QUEUE — `collect:<cluster>`,
+`probe:<cluster>`, one per pass per cluster — and a queue is claimable only
+while `_private_job_queues.is_available`, which is a stored generated column
+reading `locked_at IS NULL`. There is no time term in it anywhere in the claim
+path. A worker that dies mid-job (SIGKILL, OOM, a node drain, a hot reload in
+dev) therefore leaves that one queue locked, and every later job on it is never
+claimed again: that cluster silently stops being collected, and because the
+jobs sit at `attempts = 0` they never dead-letter, so the owner alert never
+fires either. Graceful shutdown is unaffected — `beforeApplicationShutdown`
+already lets the drain finish, which returns the jobs properly.
+
+The library clears these in `resetLockedAt`, on a timer owned by the resident
+`run()` path. Retiring that path left `runOnce` — `runOnceInternal` →
+`_runTaskList(…, continuous: false)` — which never reaches the timer, so from
+#231/#232 until #253 nothing reset anything. `jobs/locks.ts` is that reset, run
+by the one thing that still drains, claimed on the five-minute occurrence grid
+so replicas do not duplicate it and logged at WARN per freed queue — reaching
+it means something died holding that queue, and the log line is the only trace
+left of it.
+
+The threshold stays the library's **four hours** rather than something tighter.
+It is a ceiling on how long a wedged queue stays wedged, and the other side of
+the trade is worse: a collect against a large cluster legitimately runs for
+minutes, and a reset that fires while its worker is still working hands the
+same job to a second one. The repair deliberately runs BEFORE the drain and
+outside the queue, not as a scheduled pass — the thing it repairs is the queue,
+so a pass would be one drain behind at best.
+
 With the SSE listener lazy (§14.9, D87) and no interval (`RUN_CRONJOB=false`),
 an idle api holds **no** postgres connection at all and issues no queries: a
 database which suspends on idle actually suspends, rather than merely being
