@@ -737,6 +737,46 @@ pass rather than behind it, because a missing index costs on every execution and
 most of the old delay was waiting to notice. A critical scan goes from first
 sighting to built index in minutes rather than the better part of a day.
 
+### 7.6 One finding per index, however many passes run
+
+`classify` and `suggest` are re-derivers, not accumulators. Each rewrites its own
+proposals from scratch on every pass — delete every `PROPOSED` row carrying that
+job's `source`, re-run the engine, insert what comes back — so a finding that
+stops being true simply fails to reappear. The `source` column (`CLASSIFY`,
+`WORKLOAD`, `RETIRE`) exists so each job can identify its own rows rather than
+guess from the type: a sweep that cleared every `PROPOSED` row for the cluster
+would eat the retirement drops `finalize` files, and nothing re-derives those.
+
+That scheme is only self-consistent while a finding stays in `PROPOSED`. The
+moment somebody approves one it leaves the set the sweep clears — and the index
+it names is still on the cluster, still exactly as redundant or as unused as it
+was, because the hide → observe → drop path takes days. So the next pass derives
+the same finding again and inserts it beside the approved one. The dashboard then
+shows the same index twice, once as `APPROVED` and once awaiting approval, and
+approving the second queues a second drop of an index the first is already taking
+away. Builds have the same shape from the other side: an `APPROVED` `CREATE`
+waits for the change window, and until it is built the index does not exist, so
+the live index list cannot stand in for the check.
+
+Both jobs therefore skip any candidate whose index already carries a live
+recommendation *of the same family* that the sweep will not delete
+(`standingRecommendationKeys` in `jobs/watched.ts`): drops suppress drops, builds
+suppress builds. Two conditions define "will not delete":
+
+- the row is not in `PROPOSED` — approved, hidden, scheduled, building; or
+- it is `PROPOSED` but another producer wrote it, so this sweep leaves it alone.
+
+Settled states are deliberately excluded. `DROPPED` and `ACTIVE` mean the work
+happened, and re-deriving is then correct rather than duplicative — an index a
+graduated build put there is an ordinary index and answers to the same rules as
+one the customer built. `REJECTED` and `ROLLED_BACK` are held off by a cooldown
+(§7.3.1) rather than by the row's own state, which is what lets a veto expire on
+its own clock instead of being permanent by accident.
+
+This is a suppression, not a uniqueness constraint: the table takes duplicates
+happily, and rows written before the guard existed are cleared by the next sweep
+like any other stale proposal.
+
 ---
 
 ## 8. Verification & ROI
