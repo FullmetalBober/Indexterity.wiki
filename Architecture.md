@@ -811,9 +811,30 @@ sits behind two ports plus a session factory (`apps/api/src/engine/ports.ts`):
   implementations must enforce read-only mode structurally.
 - **`EngineSession`** — a pooled connection exposing both, plus
   `listDatabaseNames()` (system namespaces pre-filtered per engine) and
-  `ping()` (rotation's verification probe).
+  `ping()` (rotation's verification probe). A cluster whose owner narrowed the
+  observe selection is leased through `ObservedSession`
+  (`src/engine/observe.ts`), which filters that one method to the selection.
+  The filter is in the LEASE and not in the pool: `connection-pool.ts` keys
+  entries by cluster and reuses one session across jobs for up to five minutes,
+  dooming it only when the connection string changes, so a filter built into the
+  pooled session would keep enforcing whichever selection was current when it
+  was dialled. Wrapping one method also means the two callers that walk
+  databases — the collect and the suggest pass — cannot be joined by a third
+  that forgets to filter.
 - **`EngineAdapter`** — connection-string validation (the SSRF guard) +
-  `open()`, registered per engine in `src/engine/registry.ts`. The
+  `open()`, registered per engine in `src/engine/registry.ts`. `diagnose()` and
+  `provisionScopedUser()` both take the observe selection: the first because the
+  per-database privilege requirements are evaluated over the databases in scope
+  (a role covering one database of twelve is a gap against the cluster and a
+  grant against the selection), the second because SQL Server grants per database
+  and a narrowed selection makes the provisioned login narrower than the
+  instance. The two answers to a *stale* selection differ on purpose and the rule
+  lives in one place (`scopeForDiagnosis`, `src/engine/observe.ts`): a diagnosis
+  whose every selected database has been dropped falls back to reporting on the
+  whole cluster, because "your role is missing everything" is the wrong sentence
+  for "the databases you picked are gone", while a collect in the same state
+  walks nothing at all — falling back there would read exactly the databases the
+  selection exists to exclude. The
   `clusters.engine` column picks the adapter per cluster; adding an engine is
   one new adapter directory plus one registry line, with zero pipeline changes.
 

@@ -5,8 +5,10 @@
 > database to analyze, plus database-level `ALTER` to apply; Query Store should
 > be ON per database for the latency gates. Both `mssql://…` and ADO
 > `Server=…;User Id=…;Password=…` strings paste straight into the same connect
-> form — the engine is detected from the string. Details, including what hide
-> means there and the version floor/ceiling:
+> form — the engine is detected from the string, and the form now names both
+> dialects up front and tells you which one it read yours as before you press
+> anything. Details, including what hide means there and the version
+> floor/ceiling:
 > [Architecture §9.3](Architecture#93-the-sql-server-adapter).
 
 Indexterity never reads your documents. Give it a dedicated user with an
@@ -177,9 +179,21 @@ Without config read, the collection is treated as unsharded.
 mongodb://indexterity:<password>@host1,host2/?replicaSet=rs0&authSource=admin
 ```
 
-`mongodb://` and `mongodb+srv://` are the only accepted schemes. The string is
-envelope-encrypted at rest in the control plane; rotate the password anytime and
-re-connect the cluster.
+`mongodb://` and `mongodb+srv://` are the MongoDB schemes; SQL Server takes
+`mssql://`, `sqlserver://` or an ADO `Server=…;User Id=…;Password=…` list. The
+connect form lists whichever of those the build you are on supports, so the
+answer to "does this take my database" is on the screen rather than in these
+docs. The string is envelope-encrypted at rest in the control plane; rotate the
+password anytime and re-connect the cluster.
+
+**Nothing asks you to pick an engine**, and that is deliberate: the schemes are
+disjoint, so the string says which engine it is and the api decides from the
+string it was actually given. The form shows what it read yours as — a guess off
+the scheme while you type, replaced by the api's own verdict the moment you check
+access — and offers a choice in exactly one case, where no engine recognises the
+string at all. A picker in front of the strings detection does recognise would be
+a way to be wrong: choose MongoDB, paste `Server=…`, and the choice is honoured
+and a perfectly good string is refused.
 
 Testing and connecting both make the control plane dial the hosts you named, and
 that is capped at **10 attempts a minute per account** — a security control on
@@ -188,13 +202,81 @@ says how many seconds are left; the window is rolling, so it clears on its own
 without anyone unlocking anything. Worth knowing when you are iterating on a
 string that will not connect.
 
-Two things you can change afterwards without losing anything, both under the
+Three things you can change afterwards without losing anything, all under the
 cluster's **Settings** tab: the **connection string** (rotated in place — the new
-one is dialed and verified before it replaces the old) and the **name**. The name
+one is dialed and verified before it replaces the old), the **name**, and
+**which databases are observed** (§5.1). The name
 has to be unique inside your organization, because it is what the sidebar lists
 and what every alert about the cluster is subject-lined with. Neither costs you
 history; **disconnecting does** — it deletes every measurement, recommendation,
 ROI figure and audit row for that cluster, so it is not the way to fix a typo.
+
+## 5.1 Which databases are observed
+
+A cluster is often not one database. One production database beside three staging
+copies, a per-tenant clone per customer, and last week's restore is an ordinary
+shape, and walking all of it is work nobody asked for — plus recommendations for
+indexes on data that is about to be dropped.
+
+So the connect form asks. Check access first: the answer lists every user
+database the credentials can see (never `admin`, `local` or `config`), each
+ticked, and unticking one leaves it alone. The cluster's **Settings** tab has the
+same list afterwards, read live from the cluster, so a database created last week
+is offerable today.
+
+**Everything is observed unless you say otherwise.** That is the default at
+connect time and it is what every cluster connected before this existed does — a
+scripted `POST /clusters` that has never heard of the field keeps working
+unchanged.
+
+**A narrowed selection does not grow by itself.** Add a database to the cluster
+next month and it is *not* observed until somebody ticks it. That is the cost of
+naming databases rather than excluding them, and it is the honest trade: the
+alternative silently starts reading every database anyone adds. The Settings
+screen counts what it is leaving out for exactly this reason, so the answer to
+"why are there no recommendations for the new service" is on the screen. A cluster
+observing *all* of them keeps observing all of them, additions included — which
+is why "all" is stored as "all" and not as a list of today's names.
+
+**It sharpens the privilege check.** Indexterity's per-database requirements pass
+when every database *in scope* is covered by the role. Before you could narrow the
+scope, a role granted on one database of twelve read as a missing privilege, and
+the only way to connect that cluster was to widen the role over the eleven nobody
+wanted read. Now the form offers to re-check against the databases you ticked, and
+the same role reads as a grant. The re-check appears only when something is
+actually missing — a role that covers everything says the same thing about one
+database as about twelve.
+
+**On SQL Server it removes a privilege, not just work.** The scoped login the
+provisioner creates is granted per database (`VIEW DATABASE STATE`, plus `ALTER`
+on each schema holding tables), so a login provisioned for a narrowed selection
+has no user at all in the databases outside it. Pick the databases *before*
+pressing "Create a scoped login and connect" — the grants are made once, from an
+admin string that is never stored, so ticking a database afterwards cannot go back
+and grant it. If you need that, grant it on the cluster yourself, or rotate to a
+string that already has what the engine needs. (MongoDB's provisioned role is
+cluster-wide either way: it grants index *metadata* actions and explicitly
+withholds reading a document, so a database outside the selection is one we can
+list indexes on and still cannot read a row from.)
+
+**What happens to what was already collected.** Nothing is deleted. Measurements
+for a database you untick are kept — the next collect simply stops walking it —
+and open *proposals* for it are discarded, because a proposal is a suggestion to
+change something we have stopped watching. Changes already in flight there are
+**not** discarded: an index the engine has hidden pending a drop stays tracked
+through its observe window and is restored on disconnect like any other. And
+approving a proposal in a database that is no longer observed is refused rather
+than quietly executed.
+
+**A database that goes away.** Drop or rename a selected database and nothing
+breaks: each collect walks what is both selected and present, so the missing name
+simply stops matching, and if it comes back it is picked up again with no
+re-ticking. The Settings screen points out a selected name the cluster no longer
+reports, since that is the one place you would ever see it.
+
+**A cluster observing nothing is refused.** Untick the last database and the form
+says so. It would be indistinguishable from a broken cluster on every panel
+afterwards; disconnect it instead.
 
 ## 6. Replica sets — which members get read
 
