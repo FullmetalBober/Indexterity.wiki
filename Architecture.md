@@ -829,6 +829,21 @@ as nothing at all.
 Rows written before the guard existed are cleared by the next sweep like any
 other stale proposal.
 
+**A run of builds is measured against where it started** (#282, D101). The
+post-build watch captures each index's write baseline at that index's own build
+time, so build #2 is judged against a collection already carrying #1 and #3
+against one carrying both — always against the immediately preceding state,
+never against the original. On graduation, before the baselines are cleared, the
+collection is also compared against the oldest baseline still live for it; no new
+column, because every un-graduated build already carries one and graduation
+clearing them is what ends the chain. The band this adds is 1.3 to 1.5: above
+1.5 the oldest row's OWN watch already fires, and it fires by rolling back the
+oldest index, which is no likelier to be the culprit than the newest. So the
+collection-level finding reports instead — the owners are told and the collection
+is parked from unattended builds — and it cannot see an accumulation spread over
+months, because once every build graduates the chain is empty and the next starts
+fresh.
+
 **The guards are keyed on an index; the cost is paid per collection** (#281,
 D100). Nothing capped how many builds were proposed for one collection, and no
 proposal knew about the others beside it — so five individually defensible
