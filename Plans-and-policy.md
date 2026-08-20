@@ -9,7 +9,7 @@ defaults are where they are. The engine that acts on all of it is described in
 | knob | effect | default |
 |------|--------|---------|
 | `readOnly` | compute everything, never write | on |
-| `workloadAnalysis` | enable the create/merge/update engine | off |
+| `workloadAnalysis` | the create/merge/update engine; turn it OFF to silence the create side | on |
 | `instantCreate` | build critical missing indexes without approval | off |
 | `observeWindowDays` | baseline bake time for a hidden index; scaled per index (below) | 30 |
 | `maxCollectionSizeBytes` | size ceiling for building new indexes | — |

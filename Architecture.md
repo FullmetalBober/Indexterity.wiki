@@ -44,7 +44,14 @@ Do **not** compete on auto-create on Atlas. Compete on safe cleanup everywhere.
    needed one is an outage. Every ambiguous call biases toward *keep*.
 2. **Read-only by default.** Demo/read-only is structural, not a UI toggle. The
    data plane refuses all writes to a cluster unless that cluster is explicitly
-   taken out of demo mode.
+   taken out of demo mode. Structural also means *said out loud*: because the
+   mode is enforced at the write, everything upstream of the write has to refuse
+   in its own words rather than let a reader queue something that will never
+   happen. `approveRecommendation` refuses with the mode named, and the
+   dashboard's Approve cell says `read-only cluster` instead of drawing a button
+   — an approval on a read-only cluster used to be accepted and then sit at
+   `APPROVED` forever, with no action row and nothing anywhere explaining it
+   (#257).
 3. **Deletion is a confirmed, reversible pipeline** — never a single command.
 4. **No customer data exposure** in the cleanup path. Index metadata and usage
    stats only; no `find`.
@@ -1162,11 +1169,18 @@ role there manually and connect with the scoped string instead.
   `dropIndex` can still cause an outage and `createIndex` can spike load. The
   role does not replace the confirm / hide-first / windowed-build pipeline; both
   layers are required.
-- **`system.profile` is the trust boundary.** Profiler entries contain query
-  predicates with **literal data values**; that read powers workload analysis
-  and partial-index detection and remains opt-in (`policy.workloadAnalysis`).
-  The cleanup path (drop/merge) needs index metadata + `$indexStats` only →
-  zero data exposure.
+- **`system.profile` is the trust boundary, and workload analysis is now on by
+  default across it (#258).** Profiler entries contain query predicates with
+  **literal data values**; that read powers workload analysis and partial-index
+  detection. It used to be opt-in and is not any more — `policy.workloadAnalysis`
+  defaults ON, and turning it off is the choice a cluster records. The exposure
+  is version-dependent rather than uniform: from mongo 8.0 the source is
+  `$queryStats`, whose shapes are redacted, and only BELOW 8.0 does the profiler
+  answer at all. Defaulting on for `$queryStats` alone and leaving the profiler
+  fallback opt-in was considered and rejected — it would have made "on by
+  default" true on modern servers and false on exactly the older ones with the
+  most to gain from the create side. The cleanup path (drop/merge) is unaffected
+  and still needs index metadata + `$indexStats` only → zero data exposure.
 
 ### 10.2 The control plane dials customer hosts — SSRF and the front door
 
