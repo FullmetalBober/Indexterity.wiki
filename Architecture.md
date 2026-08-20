@@ -201,6 +201,21 @@ it is **per-member**. Consequences the engine must handle:
   ago than the warm-up, and it would cost accuracy on periodic workloads, whose
   cadence a truncated history cannot see — an index that a full history would
   call `PERIODIC_DEAD` reads as `FLAT_ZERO`, which scores *higher*.
+
+  What D96 left open, and #277 closed, is that the refusal was **invisible to the
+  person it affects**. On a cluster that restarts oftener than the warm-up the
+  reset is always inside the retained window, so the gate refuses every eligible
+  index indefinitely and the dashboard showed an empty recommendations list —
+  indistinguishable from "your indexes are all fine". Each pass now writes an
+  `analysis_notes` row for the cluster with how many indexes it considered, how
+  many it trusted, and the count per refusal, and the dashboard names the
+  dominant reason above the proposals. `PAUSED` means *nothing* cleared the gate:
+  one trusted index means the machinery works and the others are individually
+  short of history, which is the ordinary state of a cluster with new and old
+  indexes. The sentence is composed on read from the same `CLASSIFY_OPTIONS` the
+  gate used, so it quotes the live thresholds rather than the ones in force when
+  the pass ran, and every one of them ends by saying redundancy findings are
+  unaffected — they are structural and never touched the usage history.
 - **Aggregate across all replica-set members.** Secondaries serve reads with
   different index usage than the primary. Reading only the primary and dropping an
   index a secondary relies on is a classic outage. Sum usage across primary + all
@@ -801,9 +816,18 @@ one the customer built. `REJECTED` and `ROLLED_BACK` are held off by a cooldown
 (§7.3.1) rather than by the row's own state, which is what lets a veto expire on
 its own clock instead of being permanent by accident.
 
-This is a suppression, not a uniqueness constraint: the table takes duplicates
-happily, and rows written before the guard existed are cleared by the next sweep
-like any other stale proposal.
+Every one of these guards works by making a derived finding **disappear**, and
+until #277 that left no trace anywhere: "nothing to suggest" and "we suggested it
+and hid it" rendered identically, so a guard that had quietly become too broad
+was indistinguishable from a quiet cluster. Each pass now counts what it withheld
+and by which guard into its `analysis_notes` row (§6.2), and the dashboard reads
+those counts back under the proposals. Counts rather than the findings
+themselves, which is enough for what it is for — a guard suppressing more than
+anyone expects shows up as a number nobody can explain, where before it showed up
+as nothing at all.
+
+Rows written before the guard existed are cleared by the next sweep like any
+other stale proposal.
 
 ---
 
@@ -3258,6 +3282,15 @@ Four decisions inside that are not obvious:
   what to do; the distribution is what tells you whether the reset trigger is
   stricter than it needs to be, and the answer is expected to differ per engine
   because MSSQL's routine index rebuilds trip it in a way mongo's do not.
+  **This is the operator's answer and not the customer's** (#277, D99): "how
+  often does this fire across the fleet" and "why is MY cluster quiet" are
+  different questions, and no aggregation of the first answers the second. The
+  customer half is `analysis_notes` — one row per cluster per producer, written
+  by each pass and read by the dashboard — carrying how many indexes the gate
+  was asked about, how many it trusted, the count per refusal, and the count per
+  collision guard that withheld a finding. It is a table rather than a second
+  metric because it is *state a tenant may read*, and a metric is neither
+  per-tenant nor authorized.
 - **The queue gauges are read from `graphile_worker.jobs`, not counted at
   execution.** Counters in a process reset when it restarts and report nothing
   at all when nothing is draining — which is the state most worth alerting
