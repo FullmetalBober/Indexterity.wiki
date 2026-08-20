@@ -33,6 +33,16 @@ rate the index is queried:
 | appeared on our watch, never used since | about as long as it has existed, ≥ 7d | its whole life is on record |
 | anything else | the policy | |
 
+Every row above turns on *activity*, and activity is a difference. MongoDB's
+`$indexStats` counter is cumulative — it climbs while the index is queried and
+holds perfectly still while it is not — so one reading only says the index was
+used at some point, never when. Indexterity reads usage as the change between
+two consecutive readings, which is why an index whose counter has been frozen
+for a month counts as a month of silence rather than as a month of use. A
+counter that restarts under us — a node restart, a stepdown — is counted in full
+rather than as a difference, so a restarted member never reads as a burst of
+activity or as negative usage.
+
 Order matters in the first two rows. A quarterly job that runs densely for a
 week is periodic, not busy, so the cadence rule is checked first. And "still" is
 narrow: an index that *was* busy and went quiet a week ago gets no fast verdict
