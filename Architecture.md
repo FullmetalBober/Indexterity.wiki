@@ -3460,6 +3460,56 @@ and `@nestjs/core` — with the Nest, Fastify, Postgres, Mongo, Http and both
 global-sink integrations present, and an error still arrives with its tags
 intact, exactly as before this section describes a change.
 
+### 15.5 How a release is cut
+
+Four things have to say the same version — the tree, the tag, the images and the
+chart — and **release-please** derives all four from one place: the conventional
+commits that landed on `main`.
+
+It owns `main` rather than `dev` because `main` is what gets released. Work
+integrates on `dev`, a `dev` → `main` pull request promotes it, and
+release-please reads the commits that promotion carried: `fix:` is a patch,
+`feat:` a minor, a `!` a major. It opens `chore: release X.Y.Z` bumping every
+file that states the version, and on merge tags `vX.Y.Z` and writes the GitHub
+Release from those same commits. `release.yml` waits on that tag, so the publish
+story is unchanged — a branch still publishes nothing, and the tag-versus-tree
+assertion in front of the build still stands. What the tool replaced is the hand
+work in front of it, including the release notes: 0.10.0 shipped without any,
+because writing them was a separate manual step nothing enforced.
+
+The bump therefore lands on `main` and not on `dev`. Back-merge if you want the
+two to agree; nothing is broken while they do not, because `version:check`
+asserts agreement WITHIN a tree rather than across branches.
+
+**The config is not the guarantee — `version:check` is.** One version lives in
+seven `package.json` files, both of the chart's version fields and eight places
+in `package-lock.json`, and release-please reaches the ones outside the root
+through `extra-files`. An `extra-files` entry whose jsonpath matches nothing is a
+**silent no-op** in release-please: no warning, no failure, just a field left at
+the old number. That is precisely the shape of the bug that shipped three
+releases with a stale lockfile (#186), so the hand-rolled `version:check` was
+kept and is now load-bearing rather than redundant. It runs on the release pull
+request like every other, with `npm ci` — which refuses a lockfile whose
+workspace versions disagree — immediately ahead of it. Verified by driving
+release-please's own updaters over the real tree and asserting `version:check`
+passes on the result.
+
+Two updater choices worth recording, both found by trying them rather than by
+reading about them:
+
+- **The chart uses the `generic` updater, not `yaml`.** The `yaml` updater
+  round-trips the document through a parser and drops **every comment in the
+  file** along with `appVersion`'s quotes. `generic` is a line-wise replacement
+  driven by an `x-release-please-version` annotation on each of the two lines, so
+  the file survives intact. `helm lint` and a rendered template confirm the
+  annotation is inert.
+- **The lockfile's workspace entries need explicit `extra-files`.** The node
+  strategy's lockfile updater renumbers workspace entries only for names in its
+  `versionsMap`, which a single-root config leaves empty — so the root's two
+  fields move and the six workspaces do not. Measured, not assumed.
+
+---
+
 ---
 
 ## 16. Engineering standards
