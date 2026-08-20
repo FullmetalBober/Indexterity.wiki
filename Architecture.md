@@ -829,6 +829,22 @@ as nothing at all.
 Rows written before the guard existed are cleared by the next sweep like any
 other stale proposal.
 
+**The guards are keyed on an index; the cost is paid per collection** (#281,
+D100). Nothing capped how many builds were proposed for one collection, and no
+proposal knew about the others beside it — so five individually defensible
+creates on one busy collection were five correct findings that together doubled
+its write cost. `createScore` now carries a crowding term: ten points for each
+index past an ordinary four that the collection would carry once this one is
+built, counting builds already in flight rather than only what a collect saw,
+capped at the forty a past regression costs. It is a score and not a cap on
+purpose — a refusal nobody can see is the invisible-suppression problem above in
+a new place, whereas a score keeps every finding on screen and lets the owner's
+own `autoApplyScore` decide what the engine may do by itself. Net-new only:
+`target_spec.retire` exempts an UPDATE widening an index and a MERGE folding
+several into one, because those leave the collection carrying the same number or
+fewer. `instantCreate` gets a hard veto instead of the term, being the one path
+that never reads the score.
+
 **The guards are a suppression and the schema is the net under them** (#283).
 They used to be the only thing holding "one live recommendation per index": the
 table took duplicates happily, so a fourth producer calling three of the four
