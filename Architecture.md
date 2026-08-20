@@ -189,6 +189,18 @@ it is **per-member**. Consequences the engine must handle:
   they did not exist for). Either way no usage-based finding is made. Snapshots
   written before the field existed carry none and are skipped, so the check
   never invents evidence.
+
+  Refusing the whole window looks heavy-handed once usage is read as a
+  *difference* (§6.3) — a reset is then a boundary rather than a corruption, so
+  the stretch after it is still accountable. It was measured rather than argued
+  (D95), and the answer was to leave it alone: on real retained history every
+  index the reset check refuses is refused again by the warm-up and
+  minimum-collects checks the moment you judge only the post-reset stretch,
+  because a reset recent enough to matter leaves a tail far too short to judge.
+  Relaxing it buys findings only on a cluster whose counters last reset longer
+  ago than the warm-up, and it would cost accuracy on periodic workloads, whose
+  cadence a truncated history cannot see — an index that a full history would
+  call `PERIODIC_DEAD` reads as `FLAT_ZERO`, which scores *higher*.
 - **Aggregate across all replica-set members.** Secondaries serve reads with
   different index usage than the primary. Reading only the primary and dropping an
   index a secondary relies on is a classic outage. Sum usage across primary + all
