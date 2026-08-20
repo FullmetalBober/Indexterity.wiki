@@ -3636,10 +3636,54 @@ than having no check. So `release-please.yml` runs it itself, on the release
 branch, inside the workflow a human's push to `main` started: the one place it
 cannot be skipped. `npm ci` immediately ahead of it is half the assertion rather
 than setup, because it independently refuses a lockfile whose workspace versions
-disagree with the manifests. The release pull request finds its own branch by the
-`autorelease: pending` label rather than by release-please's branch-naming
-convention, which is an implementation detail this workflow should not have to
-know.
+disagree with the manifests. The release pull request's branch comes from the
+action's own output, so this workflow still does not have to know
+release-please's branch-naming convention.
+
+**Both halves of that failed on the first real release, and the failures are the
+interesting part** (#294, #295, v0.11.0).
+
+The branch used to be found with `gh pr list --label "autorelease: pending"`. On
+the first run it queried four seconds after the action created the pull request,
+before the label had landed, and returned nothing. The step failed, every step
+below it was **skipped**, and the release pull request sat there mergeable with
+the one assertion that makes `extra-files` safe never having run. A gate that
+fails open on a race is worse than no gate: the failing run reads as noise beside
+a pull request that looks fine. Reading the branch from
+`steps.release.outputs.pr` cannot race and needs no api call. The step conditions
+also moved from `prs_created` to `pr != ''`, because release-please UPDATES an
+open release pull request when `main` moves again — new version strings, no check.
+
+Then release-please **declined to tag the release it had just prepared**, and its
+job went green doing it:
+
+```
+⚠ PR component: undefined does not match configured component: indexterity
+⚠ Expected 1 releases, only found 0
+```
+
+`getComponent()` honours `include-component-in-tag: false` and returns `''`;
+`getBranchComponent()` does not honour it and falls through to the package name,
+while the branch release-please itself created — `release-please--branches--main`
+— carries no component at all. The pull request it opens and the release it
+expects disagree with each other. The fix is `"package-name": ""`, and it is the
+only value that reaches the comparison: `getDefaultComponent()` is
+`normalizeComponent(this.packageName ?? …)`, nullish, so an empty string
+short-circuits, where `"component": ""` cannot because that path uses `||`. The
+published JSON schema does not declare `package-name`, though
+`extractReleaserConfig` reads it — an editor may flag the key.
+
+Verified the way D95's other traps were, since a config change still cannot be
+dry-run from a worktree: the strategy was constructed locally against the
+committed config, and `getBranchComponent()` goes from `indexterity` to `''`
+while the tag stays componentless.
+
+**Still open: the changelog carries every entry twice.** GitHub puts the pull
+request title in the merge commit's *body*, and conventional-commits-parser reads
+through the merge header — so in a merge-commit workflow each change is presented
+to release-please twice, once as its own commit and once as its merge. No config
+option filters merge commits; the fix is squash-merging pull requests into `dev`,
+which is a repository setting rather than a code change.
 
 The alternative is a personal access token, which does trigger runs and would get
 the full suite on the release pull request. It was not taken: the credential
