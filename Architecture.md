@@ -290,6 +290,15 @@ it is **per-member**. Consequences the engine must handle:
 
 Classify each index from its usage history, not a single number:
 
+Every signal below is *activity* — how much happened between two readings — and
+never the value of the counter. `$indexStats.accesses.ops` is cumulative, so a
+non-zero reading only says the index was used at some point since that member's
+counter started, which is true of an index nothing has touched in a year. The
+classifier differences consecutive readings and treats a counter that restarted
+under it as a boundary rather than as a drop to zero. The trust gate below is
+the one place that still reads the counters directly, because `since` moving
+and a reading going backwards are facts about the counter itself.
+
 | Class | Signal | Action |
 |-------|--------|--------|
 | `CONTINUOUS` | regular ops | keep |
