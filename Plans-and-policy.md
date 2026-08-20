@@ -21,10 +21,9 @@ defaults are where they are. The engine that acts on all of it is described in
 `observeWindowDays` is the baseline; each pending drop gets its own, decided
 once at hide time and recorded with its reason — which the dashboard shows on
 the drop date, so a 7-day window beside a 60-day one reads as measured rather
-than as arbitrary. The window is set by whichever
-question is still open, and the two run on different clocks — *will anything
-want this again* at the cadence of the workload, *did hiding it hurt* at the
-rate the index is queried:
+than as arbitrary. The window is set by whichever question is still open, and
+the two run on different clocks — *will anything want this again* at the cadence
+of the workload, *did hiding it hurt* at the rate the index is queried:
 
 | the index | window | |
 |-----------|--------|---|
@@ -34,6 +33,11 @@ rate the index is queried:
 | zero usage across ≥ 2× the policy | half the policy, ≥ 7d | the history already was the observation |
 | appeared on our watch, never used since | about as long as it has existed, ≥ 7d | its whole life is on record |
 | anything else | the policy | |
+
+An owner can end an observation early — "Drop sooner" on a hidden row — which
+shortens the window to the time already served. It never lengthens one, and it
+never skips a gate: the drop still waits for the change window and still passes
+the regression check, so what is skipped is the waiting and nothing else.
 
 Every row above turns on *activity*, and activity is a difference. MongoDB's
 `$indexStats` counter is cumulative — it climbs while the index is queried and
