@@ -829,6 +829,23 @@ as nothing at all.
 Rows written before the guard existed are cleared by the next sweep like any
 other stale proposal.
 
+**The guards are a suppression and the schema is the net under them** (#283).
+They used to be the only thing holding "one live recommendation per index": the
+table took duplicates happily, so a fourth producer calling three of the four
+checks would create them with nothing failing, and `classify` and `suggest` run
+on separate queues, each reading its guard sets before it inserts. A partial
+unique index over the live states now refuses the duplicate outright, keyed on
+the **claim** rather than on the type — `DROP_UNUSED` and `DROP_REDUNDANT` both
+mean *this index should go*, so a constraint over `type` would hold one of each,
+which is precisely the duplicate arriving by two routes. `MERGE` counts as a
+build, because its `index_name` is the compound index it would create. Advisories
+are excluded, matching the carve-out `classify` already makes for them by hand:
+two different things worth telling a human about one index are both worth saying.
+The producers insert with `ON CONFLICT DO NOTHING`, so losing the race is a no-op
+— the other producer said the same thing first, which is the outcome either way.
+The guards stay, because they do more than deduplicate: they encode *why*, and
+that reasoning is what writes the rationale a customer reads.
+
 ---
 
 ## 8. Verification & ROI
