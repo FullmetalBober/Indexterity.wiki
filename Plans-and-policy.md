@@ -19,7 +19,9 @@ defaults are where they are. The engine that acts on all of it is described in
 ## The observe window scales to the index
 
 `observeWindowDays` is the baseline; each pending drop gets its own, decided
-once at hide time and recorded with its reason. The window is set by whichever
+once at hide time and recorded with its reason — which the dashboard shows on
+the drop date, so a 7-day window beside a 60-day one reads as measured rather
+than as arbitrary. The window is set by whichever
 question is still open, and the two run on different clocks — *will anything
 want this again* at the cadence of the workload, *did hiding it hurt* at the
 rate the index is queried:
