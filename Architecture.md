@@ -3488,11 +3488,28 @@ through `extra-files`. An `extra-files` entry whose jsonpath matches nothing is 
 **silent no-op** in release-please: no warning, no failure, just a field left at
 the old number. That is precisely the shape of the bug that shipped three
 releases with a stale lockfile (#186), so the hand-rolled `version:check` was
-kept and is now load-bearing rather than redundant. It runs on the release pull
-request like every other, with `npm ci` — which refuses a lockfile whose
-workspace versions disagree — immediately ahead of it. Verified by driving
+kept and is now load-bearing rather than redundant. Verified by driving
 release-please's own updaters over the real tree and asserting `version:check`
 passes on the result.
+
+**Where that assertion runs is not `ci.yml`, and the reason is worth knowing.** A
+pull request opened by `GITHUB_TOKEN` **triggers no workflow run** — GitHub's own
+loop-breaker, stated in the action's README — so CI never sees the release pull
+request at all. Waiting for a red check that structurally cannot appear is worse
+than having no check. So `release-please.yml` runs it itself, on the release
+branch, inside the workflow a human's push to `main` started: the one place it
+cannot be skipped. `npm ci` immediately ahead of it is half the assertion rather
+than setup, because it independently refuses a lockfile whose workspace versions
+disagree with the manifests. The release pull request finds its own branch by the
+`autorelease: pending` label rather than by release-please's branch-naming
+convention, which is an implementation detail this workflow should not have to
+know.
+
+The alternative is a personal access token, which does trigger runs and would get
+the full suite on the release pull request. It was not taken: the credential
+would need rotating, and the release pull request changes version strings and the
+changelog and nothing else — so the full suite has nothing to say about it that
+the merge to `main` does not say a minute later.
 
 Two updater choices worth recording, both found by trying them rather than by
 reading about them:
