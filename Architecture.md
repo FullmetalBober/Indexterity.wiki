@@ -2399,6 +2399,32 @@ Two things this had to get right:
 
 The empty states themselves are unchanged. This is about not showing them early.
 
+#### And a panel that could not be told anything says so (#289, D102)
+
+The same argument again, for the state the one above missed. `Read<T>` is now
+`{ data, pending, failed, retry }`, because a read that FAILED also fell back to
+the empty payload — so the reassuring copy above was being shown for a second
+reason nobody could see. Observed on a database two migrations behind its api:
+`/recommendations` 500ed, and the dashboard drew *"No recommendations yet —
+nothing to review means nothing is obviously wrong"* over a cluster holding 51
+live proposals, with `0 KB` and `0 recommendations awaiting review` above it.
+
+Two rules for the copy, and they are the whole design. **Say whose problem it
+is** — a reader looking at their own database has every reason to read a failure
+as being about the cluster, and it is not; the cluster was never dialled, and
+saying so is what stops a healthy server becoming a support ticket. **Claim
+nothing about the data** — no counts, no zero, no "none found". A stat card
+therefore withholds its figure *and* its caption, drawing an em dash for exactly
+the reason the pending skeleton beside it already exists: a figure is a
+measurement, and a failed read took none.
+
+Two deliberate exceptions. `failed` is not set while a refetch of already-good
+data fails — react-query keeps the last payload, and blanking a populated table
+because one poll missed would be the same false claim pointing the other way. And
+the settings page's cluster-databases dial keeps drawing nothing, because that
+failure genuinely *is* about the cluster and is the state the rotation form
+underneath exists to fix.
+
 ### 14.4 Landing page and SEO
 
 `/` is the only indexable page: static (no loader, no api calls), so it renders
