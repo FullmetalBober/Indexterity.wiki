@@ -3236,8 +3236,16 @@ what it sees:
 | HTTP requests and durations by route *pattern* — never the resolved URL, or one series per cluster id; job outcomes and durations off graphile-worker's own events (`success` / `retry` / `dead_letter`) | document render time per route pattern, and every response including the ones the api never hears about |
 | Everything read from the control-plane database on collection: clusters, recommendations by state and type, queue depth per task, dead-letter backlog, age of the oldest unclaimed job; per-cluster tick outcomes, the unreachable-cluster count, regression-gate verdicts, drops executed | the api measured from the other end of the network (`status="unreachable"` when it never answered), which matters because the loaders swallow api failures into an empty panel |
 
-Three decisions inside that are not obvious:
+Four decisions inside that are not obvious:
 
+- **The usage-trust gate reports the check that refused, not just that it
+  refused.** `indexterity.usage_trust.decisions` is one point per index the
+  classifier considered, labelled by engine and by outcome — `trusted`, or which
+  of the gate's eight checks said no, with the counter-reset trigger broken out.
+  A bare pass/fail would say findings are being suppressed and nothing about
+  what to do; the distribution is what tells you whether the reset trigger is
+  stricter than it needs to be, and the answer is expected to differ per engine
+  because MSSQL's routine index rebuilds trip it in a way mongo's do not.
 - **The queue gauges are read from `graphile_worker.jobs`, not counted at
   execution.** Counters in a process reset when it restarts and report nothing
   at all when nothing is draining — which is the state most worth alerting
