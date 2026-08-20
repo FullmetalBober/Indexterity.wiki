@@ -193,7 +193,7 @@ it is **per-member**. Consequences the engine must handle:
   Refusing the whole window looks heavy-handed once usage is read as a
   *difference* (§6.3) — a reset is then a boundary rather than a corruption, so
   the stretch after it is still accountable. It was measured rather than argued
-  (D95), and the answer was to leave it alone: on real retained history every
+  (D96), and the answer was to leave it alone: on real retained history every
   index the reset check refuses is refused again by the warm-up and
   minimum-collects checks the moment you judge only the post-reset stretch,
   because a reset recent enough to matter leaves a tail far too short to judge.

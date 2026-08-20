@@ -73,7 +73,11 @@ reachable and means "as sure as this engine gets".
 - **Creates** — 40 for a live collection scan, up to 35 for frequency, up to 25
   for collection size.
 - Each past regression on the same index subtracts 40, so one is nearly
-  disqualifying and two are.
+  disqualifying and two are — while it still counts. A regression carries full
+  weight for as long as the cooldown it caused, then fades to nothing over the
+  same span again, so an index is not disqualified for the life of the cluster
+  by one failed experiment against a workload that has since been rewritten. The
+  count itself is kept either way, and the parked panel still shows it.
 
 The score gates *entry* only. Every safety stage runs regardless of it.
 
