@@ -1,6 +1,7 @@
 # Indexterity
 
-Index dexterity for MongoDB and SQL Server. A service that watches your indexes
+Index dexterity for MongoDB, PostgreSQL and SQL Server. A service that watches
+your indexes
 and manages them safely — drops the unused and redundant, merges overlapping,
 extends prefixes, creates the missing — and proves the result in freed bytes and
 latency.

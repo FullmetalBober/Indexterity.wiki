@@ -67,7 +67,7 @@ Do **not** compete on auto-create on Atlas. Compete on safe cleanup everywhere.
 | Layer | Choice | Role |
 |-------|--------|------|
 | API (control plane) | **NestJS + Fastify** | orchestration, tenancy, apply engine |
-| Engine adapters | **ports + registry** (`src/engine`, §9) | MongoDB and SQL Server shipped; PostgreSQL planned (#35) |
+| Engine adapters | **ports + registry** (`src/engine`, §9) | MongoDB, PostgreSQL and SQL Server all shipped (#35) |
 | Web (dashboard) | **TanStack Start** + **shadcn/ui** | dashboard UI |
 | Auth | **better-auth** | GitHub OAuth + email/password, and the `organization` plugin for tenancy (§9.3) |
 | ORM / migrations | **Drizzle** | Postgres schema + migrations |
@@ -993,18 +993,18 @@ pasted connection string is detected from its scheme
 
 ### 9.1 Adapter mapping
 
-| Port concept | MongoDB (shipped) | SQL Server (shipped) | PostgreSQL (planned, #35) |
+| Port concept | MongoDB | SQL Server | PostgreSQL |
 |---|---|---|---|
 | Usage stats | `$indexStats` | `sys.dm_db_index_usage_stats` (reads = seeks+scans+lookups) | `pg_stat_user_indexes.idx_scan` |
-| Counter start (`since`) | `accesses.since`, per member | `sqlserver_start_time` + the ops-went-backwards rule (§9.3) | restart of the stats collector |
+| Counter start (`since`) | `accesses.since`, per member | `sqlserver_start_time` + the ops-went-backwards rule (§9.3) | `stats_reset`, falling back to `pg_postmaster_start_time()` — a **crash NULLs `stats_reset`** rather than restamping it, so null is ambiguous and the postmaster time is the floor under both |
 | Sizes + row counts | `$collStats storageStats` | `sys.dm_db_partition_stats` | `pg_relation_size` / `pg_stat_user_tables` |
-| Read/write latency | `$collStats latencyStats` | Query Store runtime stats, attributed per table by plan-XML match | `pg_stat_statements` aggregated per table |
-| Workload shapes | `$queryStats` / profiler | Query Store plan XML — structured predicates, sorts, embedded missing-index suggestions (§9.3) | `pg_stat_statements` normalized queries |
-| Hinted indexes | `hint()` in `$queryStats` | `WITH (INDEX(…))` in statement texts + forced Query Store plans | none native |
-| Reversible hide | `collMod hidden: true` | `ALTER INDEX … DISABLE` (undo = `REBUILD`; §9.3) | **none native** (see capabilities) |
-| Online create | `createIndex` | `WITH (ONLINE = ON)` where the edition has it | `CREATE INDEX CONCURRENTLY` |
-| Scoped user | `createRole` + `createUser` | `CREATE LOGIN/USER` + `VIEW SERVER STATE` + `VIEW DATABASE STATE` + `ALTER` per schema (§9.3) | `CREATE ROLE` + `pg_monitor` + index DDL grants |
-| Server health | `serverStatus` counters | `sys.dm_os_performance_counters` + `sys.dm_os_waiting_tasks`, on different thresholds (§9.3) | `pg_stat_database` / `pg_stat_bgwriter` |
+| Read/write latency | `$collStats latencyStats` | Query Store runtime stats, attributed per table by plan-XML match | `pg_stat_statements` aggregated per table, attributed **by text** — no plan store exists and the view carries no relation column. The weakest signal in the product, and tolerable only because consumers compare it against itself and the read-latency gate does not run on this engine |
+| Workload shapes | `$queryStats` / profiler | Query Store plan XML — structured predicates, sorts, embedded missing-index suggestions (§9.3) | `pg_stat_statements` normalized SQL, **parsed**. Refuses joins, subqueries, CTEs, `OR` and expression predicates rather than guessing: a wrong shape becomes an index somebody pays for |
+| Hinted indexes | `hint()` in `$queryStats` | `WITH (INDEX(…))` in statement texts + forced Query Store plans | none. Core has no hint syntax, and `pg_hint_plan`'s lives in a comment `pg_stat_statements` normalizes away |
+| Reversible hide | `collMod hidden: true` | `ALTER INDEX … DISABLE` (undo = `REBUILD`; §9.3) | **none available.** `hypopg_hide_index` hides only from non-executing `EXPLAIN` (measured); clearing `pg_index.indisvalid` works but needs superuser and cannot be delegated. `hideIndexes: false` |
+| Online create | `createIndex` | `WITH (ONLINE = ON)` where the edition has it | `CREATE INDEX CONCURRENTLY` — and its failure leaves an **invalid index** the planner ignores while writes still maintain it, which nothing cleans up but the executor |
+| Scoped user | `createRole` + `createUser` | `CREATE LOGIN/USER` + `VIEW SERVER STATE` + `VIEW DATABASE STATE` + `ALTER` per schema (§9.3) | `CREATE ROLE` + `pg_monitor` + CONNECT + USAGE — **analysis only.** There is no index DDL grant to add: only a table's owner may alter its indexes (`GRANT ALL` and pg 17's `MAINTAIN` both refuse), and an owner can read the table |
+| Server health | `serverStatus` counters | `sys.dm_os_performance_counters` + `sys.dm_os_waiting_tasks`, on different thresholds (§9.3) | `pg_stat_user_tables` scans, `temp_files` for `scanAndOrder` (understates, never overstates), `pg_stat_activity` lock waits, and `shared_buffers` for `residentMb` — which is **not** resident memory |
 | Age-based purge | recurring `deleteMany({ts: {$lt}})` in the profiler | recurring `DELETE … WHERE ts < …` in Query Store plans (§9.3) | `pg_stat_statements` DELETE shapes |
 
 ### 9.2 Capability flags
@@ -1014,13 +1014,76 @@ check a flag instead of assuming MongoDB semantics deep in the pipeline:
 
 - **`hideIndexes`** — the safety pipeline's observe stage rides on cheap,
   reversible invisibility. SQL Server's is `DISABLE`, with the asymmetry and
-  the guarded index classes in §9.3. PostgreSQL has none: its adapter will
-  need an alternative observe mechanism (extended stats-only observation
-  before an irreversible `DROP INDEX CONCURRENTLY`, with the undo path being
-  a scripted recreate from the rollback token).
+  the guarded index classes in §9.3. **PostgreSQL reports false**, and the
+  pipeline honours it (#303): `apply.ts` moves the recommendation into the
+  observe window without touching the index, records no read-latency baseline
+  — the gate asks whether hiding slowed reads, and an index still serving every
+  query cannot answer — and the evidence for the drop becomes the usage
+  counters staying flat, which `preflightDrop` re-checks. The drop is therefore
+  irreversible at the moment it runs, and undo is a scripted
+  `CREATE INDEX CONCURRENTLY` from the recorded spec: exact, but minutes rather
+  than instant.
 - **`provisionScopedUsers`** — admin-string onboarding (§10.1). Each engine's
-  provisioning is inherently engine-specific commands/SQL. MongoDB only,
-  today; the SQL Server adapter connects as-is.
+  provisioning is inherently engine-specific commands/SQL. True on all three
+  now, but what it provisions is not equivalent: MongoDB and SQL Server get a
+  role that manages indexes **and cannot read data**, while **PostgreSQL's is
+  analysis-only**. That is not an unfinished piece — the engine has no grantable
+  index privilege at all, so a role that could apply could also read, and
+  applying takes the owner's own connection string instead. §9.4.
+
+### 9.4 The PostgreSQL adapter
+
+Everything below was measured on live servers — 17.11 and 18.6, plus 14.24 and
+16.15 for the version rules — before the adapter was written (#35), and twice
+the measurement contradicted what the documentation implied.
+
+**Hiding is impossible, not merely awkward.** `hypopg_hide_index()` exists and
+does not do the job: with an index hidden, plain `EXPLAIN` reports a Seq Scan
+while `EXPLAIN (ANALYZE)` and ordinary queries **in the same session** keep
+using the index and keep incrementing `idx_scan`. It is gated on the
+non-executing EXPLAIN path, which makes it a counterfactual planner oracle —
+genuinely useful for proving a candidate index before building it — and no kind
+of hide.
+
+Clearing `pg_index.indisvalid` *is* a real reversible hide: the planner ignores
+the index, real execution avoids it, the invalidation reaches sessions that are
+already open, and **DML keeps maintaining it** because `indisready` stays true,
+so un-hiding is one catalog UPDATE with no rebuild. It is also **superuser-only
+and undelegatable** — `GRANT UPDATE ON pg_index` does not help — so this product
+does not use it. Three edges recorded for whoever reconsiders:
+
+- `REINDEX INDEX` silently sets `indisvalid` back to true, so a routine
+  `reindexdb` would end an observe window with nobody told.
+- `pg_dump -s` omits an invalid index **entirely**, so a dump/restore during the
+  window loses it.
+- a hidden index is indistinguishable from a broken one except by `indisready`:
+  a failed `CREATE UNIQUE INDEX CONCURRENTLY` leaves `indisvalid=f, indisready=f`,
+  while the hide would be `indisvalid=f, indisready=t`.
+
+**Only a table's owner may alter its indexes.** `GRANT ALL PRIVILEGES ON ALL
+TABLES` answers `must be owner of table …`, and so does pg 17's new `MAINTAIN`
+privilege. Since an owner can always `SELECT`, index DDL implies read access —
+which is why the provisioned role is analysis-only and `diagnose`'s APPLY tier
+reports "cannot apply" as the intended shape for a read-only cluster rather than
+as a fault.
+
+**Statistics survive a clean restart and not a crash.** A crash discards every
+cumulative counter *and* sets `pg_stat_database.stats_reset` to NULL rather than
+restamping it, so null is ambiguous and `pg_postmaster_start_time()` is the floor
+under `since`. `REINDEX` does **not** reset `idx_scan`, unlike a SQL Server
+rebuild — one fewer trigger for the ops-went-backwards rule.
+
+**One pool per database.** `SELECT … FROM other.public.t` is a *parse* error
+("cross-database references are not implemented"), not a permission one, so
+unlike SQL Server's single pool with three-part naming, each database needs its
+own dial.
+
+**`CREATE INDEX CONCURRENTLY` fails dirty.** A failed run leaves an invalid index
+that the planner ignores while writes still maintain it, and nothing cleans it
+up — so the executor drops the carcass before rethrowing, guarded on
+`indisvalid=false AND indisready=false` so it cannot touch a healthy index of the
+same name. Both `CREATE` and `DROP … CONCURRENTLY` refuse to run inside a
+transaction block.
 
 ### 9.3 The SQL Server adapter
 
