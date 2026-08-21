@@ -1,8 +1,9 @@
 # Indexterity
 
-Index dexterity for MongoDB. A service that watches your indexes and manages
-them safely — drops the unused and redundant, merges overlapping, extends
-prefixes, creates the missing — and proves the result in freed bytes and latency.
+Index dexterity for MongoDB and SQL Server. A service that watches your indexes
+and manages them safely — drops the unused and redundant, merges overlapping,
+extends prefixes, creates the missing — and proves the result in freed bytes and
+latency.
 
 Read-only by default. The one irreversible step, a drop, is gated behind an
 observe window, a pre-flight check and a read-latency regression test.
@@ -15,9 +16,9 @@ observe window, a pre-flight check and a read-latency regression test.
 - **[Plans and policy](Plans-and-policy)** — the per-cluster knobs, how the
   observe window scales to the index, how a recommendation is scored, and what
   each plan entitles an organization to.
-- **[Connecting a cluster](Connecting-a-cluster)** — the MongoDB user Indexterity
-  needs, the exact `createRole` snippets for analyze-only and live-manage, and
-  which replica-set members get read.
+- **[Connecting a cluster](Connecting-a-cluster)** — the scoped user Indexterity
+  needs on each engine, the exact `createRole` and `GRANT` snippets for
+  analyze-only and live-manage, and which replicas get read.
 
 ## Not here, on purpose
 

@@ -1,4 +1,4 @@
-# Connecting a cluster: the MongoDB user Indexterity needs
+# Connecting a cluster: the scoped user Indexterity needs
 
 > **SQL Server?** Sections below are MongoDB. For SQL Server, the login needs
 > `VIEW SERVER STATE` (usage counters) and `VIEW DATABASE STATE` on every user
