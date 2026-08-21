@@ -3599,113 +3599,49 @@ intact, exactly as before this section describes a change.
 ### 15.5 How a release is cut
 
 Four things have to say the same version — the tree, the tag, the images and the
-chart — and **release-please** derives all four from one place: the conventional
-commits that landed on `main`.
+chart — and nothing derives one from another. So the cut is four deliberate steps
+and one assertion that ties them together.
 
-It owns `main` rather than `dev` because `main` is what gets released. Work
-integrates on `dev`, a `dev` → `main` pull request promotes it, and
-release-please reads the commits that promotion carried: `fix:` is a patch,
-`feat:` a minor, a `!` a major. It opens `chore: release X.Y.Z` bumping every
-file that states the version, and on merge tags `vX.Y.Z` and writes the GitHub
-Release from those same commits. `release.yml` waits on that tag, so the publish
-story is unchanged — a branch still publishes nothing, and the tag-versus-tree
-assertion in front of the build still stands. What the tool replaced is the hand
-work in front of it, including the release notes: 0.10.0 shipped without any,
-because writing them was a separate manual step nothing enforced.
+`npm run version:set X.Y.Z` on `dev`, as a `chore: release X.Y.Z` commit. It
+writes the seven `package.json` files, both of the chart's version fields, and
+eight places in `package-lock.json`. A `dev` → `main` pull request promotes that,
+the merge is tagged `vX.Y.Z`, and pushing the tag is what publishes: `release.yml`
+builds the three images and the chart from it, versioned by the tag itself.
+Nothing publishes from a branch, so what a cluster pulls cannot move because
+something merged. The GitHub Release is written by hand from the commits the
+promotion carried.
 
-The bump therefore lands on `main` and not on `dev`. Back-merge if you want the
-two to agree; nothing is broken while they do not, because `version:check`
-asserts agreement WITHIN a tree rather than across branches.
+**`version:check` is what makes that safe, and where it runs is the point.**
+`release.yml` runs it against the **tag** before it builds or installs anything,
+so a tag cannot claim a version the tree does not carry — the failure it replaces
+surfaced much later, as an `npm ci` mismatch whose message says nothing about
+releases.
 
-**The config is not the guarantee — `version:check` is.** One version lives in
-seven `package.json` files, both of the chart's version fields and eight places
-in `package-lock.json`, and release-please reaches the ones outside the root
-through `extra-files`. An `extra-files` entry whose jsonpath matches nothing is a
-**silent no-op** in release-please: no warning, no failure, just a field left at
-the old number. That is precisely the shape of the bug that shipped three
-releases with a stale lockfile (#186), so the hand-rolled `version:check` was
-kept and is now load-bearing rather than redundant. Verified by driving
-release-please's own updaters over the real tree and asserting `version:check`
-passes on the result.
+It earned that job. 0.3.0, 0.4.0 and 0.5.0 each shipped with a stale
+`package-lock.json`: npm records a workspace's version there too, `set-version.ts`
+wrote the seven manifests and the chart and not that, and the one command whose
+entire job is reporting version drift printed "agrees" over a tree `npm ci`
+refuses (#186). The lockfile is one of the files it writes now, and it is eight
+fields rather than six — the root's version is stated at the document root *and*
+as `packages[""]`, while the `node_modules/@repo/*` entries are links with a
+`resolved` path and no version.
 
-**Where that assertion runs is not `ci.yml`, and the reason is worth knowing.** A
-pull request opened by `GITHUB_TOKEN` **triggers no workflow run** — GitHub's own
-loop-breaker, stated in the action's README — so CI never sees the release pull
-request at all. Waiting for a red check that structurally cannot appear is worse
-than having no check. So `release-please.yml` runs it itself, on the release
-branch, inside the workflow a human's push to `main` started: the one place it
-cannot be skipped. `npm ci` immediately ahead of it is half the assertion rather
-than setup, because it independently refuses a lockfile whose workspace versions
-disagree with the manifests. The release pull request's branch comes from the
-action's own output, so this workflow still does not have to know
-release-please's branch-naming convention.
+Two file shapes worth recording, both found by trying them:
 
-**Both halves of that failed on the first real release, and the failures are the
-interesting part** (#294, #295, v0.11.0).
+- **The chart is written line-wise, not through a YAML parser.** A parser
+  round-trips the document and drops **every comment in the file** along with
+  `appVersion`'s quotes. `set-version.ts` matches the two lines and preserves any
+  trailing comment on them instead.
+- **The lockfile is edited directly, not by shelling out to
+  `npm install --package-lock-only`.** Editing cannot re-resolve a transitive
+  dependency as a side effect of renumbering, and it needs no registry — a release
+  should not depend on the network to renumber itself. Safe only because npm's
+  formatting *is* `JSON.stringify(lock, null, 2)` plus a newline, verified
+  byte-identical on the committed 640 KB lockfile.
 
-The branch used to be found with `gh pr list --label "autorelease: pending"`. On
-the first run it queried four seconds after the action created the pull request,
-before the label had landed, and returned nothing. The step failed, every step
-below it was **skipped**, and the release pull request sat there mergeable with
-the one assertion that makes `extra-files` safe never having run. A gate that
-fails open on a race is worse than no gate: the failing run reads as noise beside
-a pull request that looks fine. Reading the branch from
-`steps.release.outputs.pr` cannot race and needs no api call. The step conditions
-also moved from `prs_created` to `pr != ''`, because release-please UPDATES an
-open release pull request when `main` moves again — new version strings, no check.
-
-Then release-please **declined to tag the release it had just prepared**, and its
-job went green doing it:
-
-```
-⚠ PR component: undefined does not match configured component: indexterity
-⚠ Expected 1 releases, only found 0
-```
-
-`getComponent()` honours `include-component-in-tag: false` and returns `''`;
-`getBranchComponent()` does not honour it and falls through to the package name,
-while the branch release-please itself created — `release-please--branches--main`
-— carries no component at all. The pull request it opens and the release it
-expects disagree with each other. The fix is `"package-name": ""`, and it is the
-only value that reaches the comparison: `getDefaultComponent()` is
-`normalizeComponent(this.packageName ?? …)`, nullish, so an empty string
-short-circuits, where `"component": ""` cannot because that path uses `||`. The
-published JSON schema does not declare `package-name`, though
-`extractReleaserConfig` reads it — an editor may flag the key.
-
-Verified the way D95's other traps were, since a config change still cannot be
-dry-run from a worktree: the strategy was constructed locally against the
-committed config, and `getBranchComponent()` goes from `indexterity` to `''`
-while the tag stays componentless.
-
-**Still open: the changelog carries every entry twice.** GitHub puts the pull
-request title in the merge commit's *body*, and conventional-commits-parser reads
-through the merge header — so in a merge-commit workflow each change is presented
-to release-please twice, once as its own commit and once as its merge. No config
-option filters merge commits; the fix is squash-merging pull requests into `dev`,
-which is a repository setting rather than a code change.
-
-The alternative is a personal access token, which does trigger runs and would get
-the full suite on the release pull request. It was not taken: the credential
-would need rotating, and the release pull request changes version strings and the
-changelog and nothing else — so the full suite has nothing to say about it that
-the merge to `main` does not say a minute later.
-
-Two updater choices worth recording, both found by trying them rather than by
-reading about them:
-
-- **The chart uses the `generic` updater, not `yaml`.** The `yaml` updater
-  round-trips the document through a parser and drops **every comment in the
-  file** along with `appVersion`'s quotes. `generic` is a line-wise replacement
-  driven by an `x-release-please-version` annotation on each of the two lines, so
-  the file survives intact. `helm lint` and a rendered template confirm the
-  annotation is inert.
-- **The lockfile's workspace entries need explicit `extra-files`.** The node
-  strategy's lockfile updater renumbers workspace entries only for names in its
-  `versionsMap`, which a single-root config leaves empty — so the root's two
-  fields move and the six workspaces do not. Measured, not assumed.
-
----
+**What this flow does not enforce is the notes.** 0.10.0 shipped published with no
+GitHub Release at all, because writing one is a step outside the tag that nothing
+checks. The tag-versus-tree assertion cannot see it, and neither can CI.
 
 ---
 
