@@ -208,6 +208,107 @@ nothing, so on an availability group the latency signal comes from the primary;
 Query Store for secondary replicas is a 2022+ opt-in that Indexterity does not turn
 on for you.
 
+## 3.1 Which of a stored string's privileges are needed, and which are surplus
+
+Sections 1 to 3 are about what to grant. This is the same list read backwards:
+what a string you already connected **holds and Indexterity never uses**.
+
+The connection card's badge says how privileged the stored credentials are —
+`scoped user`, `scoped credentials`, `admin credentials`. That is true and it is
+not actionable: it never says *what* more, so the one thing a reader wants to do
+about it has no target. Under it, **Check what these credentials hold** dials the
+cluster and splits the answer into three:
+
+- **provided** — what the credentials actually hold, right now
+- **required** — the CORE / APPLY / WORKLOAD checks the engine needs on *this*
+  cluster, for the databases it observes
+- **redundant** — held, never used, each with the statement that removes it
+
+The redundant statements run the opposite direction from everything else on the
+connect form: those close a gap (`GRANT …`), these take a grant away
+(`ALTER ROLE … NOCREATEROLE`, `REVOKE …`, `db.revokeRolesFromUser`).
+
+Two things worth knowing about the read. It **dials the cluster**, so it happens
+when you open the panel rather than on every page view, and it spends the same
+per-account dial budget as testing a string (§5). And the answer is **stamped
+with when it was taken** — nothing else in the product re-checks an existing
+cluster, so a figure without a timestamp would be indistinguishable from one
+measured at connect time on credentials since rotated.
+
+A cluster running on a user Indexterity provisioned reports an **empty redundant
+group that says it is empty**, by construction — the role in §1 and §2 *is* the
+required set. "Nothing surplus" is the reassuring answer and blank space does not
+deliver it.
+
+### What counts as surplus, per engine
+
+Measured against real servers rather than reasoned from documentation, and the
+list agrees with the role tables above by construction: anything the scoped role
+holds is required, and this is what is left.
+
+**MongoDB**
+
+| Held | Why it is surplus | What removes it |
+| --- | --- | --- |
+| `root` | everything on the deployment, documents included | `db.revokeRolesFromUser` |
+| `userAdminAnyDatabase` | creating and altering users and roles — how any grant is made | `db.revokeRolesFromUser` |
+| `readWriteAnyDatabase` | reading and writing every document | `db.revokeRolesFromUser` |
+| `dbOwner` | reading, writing and administering everything in that database | `db.revokeRolesFromUser` |
+| `dbAdminAnyDatabase` | administering every database, `dropDatabase` included | `db.revokeRolesFromUser` |
+| `insert` / `update` / `remove` | nothing in the pipeline writes a document | revoke the role above, or `db.updateRole` on a custom one |
+
+The revoke is issued against the user's **own** database, not `admin`.
+`revokeRolesFromUser` resolves the user in the database it is run from, so a user
+created in `app` answers `Could not find user "owner" for db "admin"` (measured
+on 8.0) — and a customer's application user usually lives beside its data.
+
+**PostgreSQL**
+
+| Held | Why it is surplus | What removes it |
+| --- | --- | --- |
+| `SUPERUSER` | everything on the server; the engine uses none of it | `ALTER ROLE … NOSUPERUSER` |
+| `CREATEROLE` | needed once to provision; never by a stored connection | `ALTER ROLE … NOCREATEROLE` |
+| `CREATEDB` | nothing in the analysis or apply path creates a database | `ALTER ROLE … NOCREATEDB` |
+| `INSERT` / `UPDATE` / `DELETE` on tables it does **not** own | nothing in the pipeline writes a row | `REVOKE … ON ALL TABLES IN SCHEMA`, plus `ALTER DEFAULT PRIVILEGES` |
+
+`SUPERUSER` is listed separately from the other two even though it implies them,
+because `NOCREATEDB` on a superuser changes nothing — only `NOSUPERUSER` removes
+anything.
+
+**Read access is deliberately not on this list**, and PostgreSQL is the only
+engine where that is true. Applying here requires table **ownership** — there is
+no grantable index privilege, and pg 17's `MAINTAIN` is not one either — and an
+owner can always `SELECT`. So a cluster you intend to apply on holds read access
+as a consequence of a requirement, and calling it surplus would be telling you to
+break your own APPLY row. Writes are different: nothing in the pipeline writes a
+row, so a write grant on a table the role does not own is surplus outright.
+
+The revoke statements are grouped per database under a psql `\connect`, because
+no SQL statement on this engine can cross a database boundary. The
+`ALTER DEFAULT PRIVILEGES` line beside each `REVOKE` is the half people forget —
+without it the next table created in that schema arrives with the grant again.
+
+**SQL Server**
+
+| Held | Why it is surplus | What removes it |
+| --- | --- | --- |
+| `sysadmin` | everything on the instance, and every permission below it implicitly | `ALTER SERVER ROLE [sysadmin] DROP MEMBER` |
+| `CONTROL SERVER` | every permission on the instance, granting them onward included | `REVOKE CONTROL SERVER FROM` |
+| `db_owner` | reading and rewriting every table in that database | `USE …; ALTER ROLE [db_owner] DROP MEMBER` |
+
+A **sysadmin is reported as one finding, not three**, and that is measured rather
+than tidy. `HAS_PERMS_BY_NAME` reports `CONTROL SERVER` as held for a sysadmin
+*after* it has been revoked, so that row's statement would do nothing; and a
+sysadmin maps to `dbo` in every database, so the `db_owner` row would emit
+`ALTER ROLE db_owner DROP MEMBER [dbo]`, which SQL Server refuses outright —
+`Msg 15405, Cannot use the special principal 'dbo'` (verified on 2022). The
+membership is the cause of all three, and dropping it is the only change that
+does anything.
+
+The `db_owner` statement names the **database user**, not the login: a login's
+user is a different name in every database it has one in, so a statement built
+from `SUSER_SNAME()` would fail on at least one of them.
+
 ## 4. Sharded clusters
 
 Connect to the `mongos`. Stats aggregate across shards, and each collection's

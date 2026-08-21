@@ -306,6 +306,23 @@ Tenancy is not a filter someone can forget: every read is scoped by the active
 organization resolved once per request, and a cluster id that belongs to another
 org is a 404 rather than a 403.
 
+An organization can also **forbid holding credentials broader than the engine
+needs** — off by default, owner-only to change, enforced at both doors that store
+a string (connect and rotate) against the *diagnosis* rather than against the
+shape of what was typed, because whether a string can create users is a question
+only the cluster can answer. A deployment running with authentication disabled is
+refused outright rather than exempted: it grants every privilege to anyone who can
+reach it, and no grant narrows that. See
+[Plans and policy → Policy knobs (per organization)](Plans-and-policy#policy-knobs-per-organization),
+which also covers why it is deliberately not retroactive.
+
+Enumerating what a stored credential is permitted to do is **owner-only** and not
+a judgement call: the response is half of what an attacker would want before
+using it. It dials the customer's cluster, so it goes through the same outbound
+dial guard and per-account budget as testing a pasted string — a string accepted
+once is not exempt from those, because the host it names could have been
+re-pointed since.
+
 ### V11 Cryptography
 
 Cluster credentials are **envelope-encrypted**: a random 32-byte DEK per secret
@@ -341,6 +358,18 @@ permission to ask for instead.
 An engine that asked for `read` would be simpler and is the thing this product
 cannot afford to do, so the role is asserted in an integration test rather than
 documented and trusted.
+
+**That promise held on the provisioning path and was simply absent on the other
+one.** "Use these credentials as-is" sat beside "Create a scoped user and
+connect", was one click cheaper, and sealed whatever was pasted — so an
+organization that had decided least privilege was mandatory enforced it by asking
+colleagues nicely. Two things close that: the org-level rule under
+[V8](#v8-authorization), and a connection card that breaks the stored credentials
+into **provided / required / redundant** so a surplus grant has a name and the
+statement that removes it, instead of one badge saying only "can do more than
+manage indexes". What counts as surplus per engine, and why read access is not on
+PostgreSQL's list, is in
+[Connecting a cluster §3.1](Connecting-a-cluster#31-which-of-a-stored-strings-privileges-are-needed-and-which-are-surplus).
 
 Retention is enforced on read as well as by deletion, and `RETENTION_DAYS` is the
 operator's ceiling on both — see [Plans and policy](Plans-and-policy#history-is-enforced-on-read-not-by-deletion).

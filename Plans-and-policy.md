@@ -16,6 +16,56 @@ defaults are where they are. The engine that acts on all of it is described in
 | `autoApplyScore` | the one auto-approval control: empty = you approve everything, `0` = everything auto-approves, `1`–`100` = a confidence floor. **70 is the suggested setting.** Advisories never auto-approve | empty |
 | `changeWindowStartHour` / `EndHour` | elective changes run only in this UTC window; safety rollbacks never wait | engine-chosen |
 
+## Policy knobs (per organization)
+
+One so far, and it lives apart from the table above for a reason worth stating:
+a per-cluster policy row is created *after* its cluster exists, so it cannot
+decide anything about connecting one.
+
+| knob | effect | default |
+|------|--------|---------|
+| `requireLeastPrivilege` | refuse to store credentials that can create users or roles, at connect **and** at rotate | off |
+
+**Settings → Organization → Credential policy**, owner-only to change and visible
+to every member — somebody refused a connect has to be able to read the rule that
+refused them.
+
+### What it refuses, and what it does not
+
+Two shapes, and the second is not a narrower version of the first.
+
+- **The credentials can create users or roles.** Refused with a 422 whose message
+  points at the provisioning path, which is one button along on the same screen:
+  the admin string is used once to create a scoped user and is never stored. The
+  connect form withdraws *Use these credentials as-is* entirely rather than
+  greying it out, because a disabled control is still an offer and sends the
+  reader hunting for what unlocks it instead of pressing the button beside it
+  that works.
+- **The deployment has authentication disabled.** Also refused, and provisioning
+  is *not* offered — a server that asks for no credentials grants every privilege
+  to anyone who can reach it, no grant narrows that, and there would be nothing
+  to authenticate a scoped user as. The remedy is on the server.
+
+A rotation whose diagnosis could not be taken is **not** refused. The string
+pinged, so the credentials work; what failed is our ability to describe them, and
+refusing on that would mean a cluster with a flaky diagnosis cannot have its
+password changed — the one operation an incident needs most. The posture is
+recorded as unknown instead, and the connection card says so.
+
+### It never reaches backwards
+
+Switching it on cannot un-store an admin string that is already sealed, and it
+deliberately does not try. Clusters connected under the old rule **keep
+collecting** — an organization that had to choose between its policy and its
+analysis would never switch the policy on — and each one's connection card marks
+it out of policy with a rotation as the fix. A cluster whose posture was never
+recorded gets its own sentence rather than the violation's, because rotating
+*records* the posture and may well record that it was fine all along.
+
+Turning it on or off writes an `ORG_POLICY_CHANGED` row to the security trail
+with both sides of the change, and only when the value actually moved: a form
+saved twice is one decision.
+
 ## The observe window scales to the index
 
 `observeWindowDays` is the baseline; each pending drop gets its own, decided
