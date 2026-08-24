@@ -166,6 +166,67 @@ Inside `apps/api/src`, the two halves are layered differently on purpose:
 network. Pure means deterministic, testable, and trustworthy. It gets the
 deepest test coverage in the repo.
 
+### 5.1 Where the line falls inside a feature module
+
+Four rules, each settled against a real case rather than adopted from a
+framework guide. They are worth stating because the obvious reading of
+"controller → service → repository" gets two of them backwards.
+
+**A repository is earned by a rule written twice, not by a query count.** A
+per-table CRUD wrapper is a loss: Drizzle is already thin and fully typed, and
+the wrapper only costs inference at the seam. What justifies one is a rule that
+had started repeating itself — `insights` clamps a caller's window to the
+PLAN's window, and that clamp had been spelled out in two places, so it is now
+one method with the entitlement stated once; `recommendations` asks "this row,
+but only if the caller's org owns its cluster" in four different column
+selections, and that is the tenancy boundary for every act in the feature. The
+two features without such a rule (`policy`, `org`) have a service and no
+repository, and `org` has sixteen queries.
+
+Repositories also absorb the queries whose comments argue about **storage** —
+run-length encoding, microsecond timestamps in `max(last_seen_at)` — because
+that argument is not what the view above them is about.
+
+**Ownership goes down or stays up depending on how it refuses.** A route that
+answers for a cluster the caller does not own with an EMPTY view is scoping, and
+belongs in the service with the answer, because each view's empty shape is
+different (`ownsCluster`). A route that answers with a contract error keeps it in
+the controller, because that needs the handler's `errors` map
+(`assertOwnsCluster`).
+
+**Contract error maps travel down; they are not rewritten.** `NOT_FOUND`,
+`CONFLICT` and `BAD_REQUEST` are declared on the contracts and the dashboard
+branches on the code, so a service that refuses takes the handler's own `errors`
+map as a parameter — the shape `TenancyService.assertOwnsCluster` already used.
+Rewriting them as bare `ORPCError`s would work on the wire and lose the reason.
+
+**Anything read off the request stays in the controller**, and is handed down as
+a value or a thunk. The security-trail actor (address, user agent) goes down as a
+thunk, because the trail is only written when a policy actually moved and a form
+saved twice must not pay for a session read.
+
+**No DTO classes.** `@repo/contracts` already is the DTO — zod, validated at the
+boundary, shared with the web app. A second `class-validator` schema beside it
+would be two descriptions of one shape, and the second one drifts.
+
+### 5.2 The shared modules, and why they are not global
+
+`DatabaseService` opens its pool in a **field initialiser** and drains it in
+`onApplicationShutdown`. A feature module that lists it in its own `providers`
+therefore gets a second pool nobody counted. `db/database.module.ts` and
+`http/tenancy.module.ts` export one instance each and every feature imports them;
+`app.module.ts` imports them too rather than providing them.
+
+Neither is `@Global()`. Naming the dependency costs one import line per feature
+and makes the two-pools mistake unavailable.
+
+**Nest wiring is invisible to `tsc` and to the unit suite.** A duplicated
+provider, a missing `exports`, a controller in no module — all of them typecheck
+and all 1096 unit tests still pass. The check that catches them is booting the
+built api and reading its route table: `RoutesResolver` / `RouterExplorer` name
+which controller each route came from, and a wiring fault is an `ERROR` line
+before the first request.
+
 ---
 
 ## 6. Core domain — the analysis engine
@@ -1092,6 +1153,18 @@ privilege. Since an owner can always `SELECT`, index DDL implies read access —
 which is why the provisioned role is analysis-only and `diagnose`'s APPLY tier
 reports "cannot apply" as the intended shape for a read-only cluster rather than
 as a fault.
+
+A `SECURITY DEFINER` function owned by the table owner does sidestep this, and
+was measured working on 18.4 — but not for the statement this adapter issues.
+`CREATE INDEX CONCURRENTLY` is banned from every PL context outright, a
+`SECURITY DEFINER` procedure cannot do transaction control at all, and `dblink`
+escapes the function context only to deadlock against its own caller, because
+CIC waits out every transaction that can see the table including the one blocked
+reading the dblink result. The variants that do work each cost something the
+trade has not been made on — a password at rest inside `pg_proc`, or an
+`ACCESS EXCLUSIVE` lock for the whole build. Investigated and parked in
+[#332](https://github.com/FullmetalBober/Indexterity/issues/332); the limitation
+above is the current behaviour and is deliberate.
 
 **Statistics survive a clean restart and not a crash.** A crash discards every
 cumulative counter *and* sets `pg_stat_database.stats_reset` to NULL rather than

@@ -160,6 +160,12 @@ the message carries the exact statements that remove it.
 | SQL Server | `DROP USER` in each database, **then** `DROP LOGIN indexterity` |
 | PostgreSQL | `DROP OWNED BY "indexterity"` in each database, **then** `DROP ROLE "indexterity"` |
 
+> **This table is the authority, not the disconnect screen.** Until
+> [#338](https://github.com/FullmetalBober/Indexterity/issues/338) is fixed the
+> dashboard hands out the MongoDB statement for every engine, so a PostgreSQL or
+> SQL Server owner is shown `db.getSiblingDB("admin").dropUser("indexterity")`
+> against a server that has never heard of it. Use the row for your engine.
+
 The two-step forms are not belt-and-braces, they are required. SQL Server refuses
 to drop a login while any database user still maps to it, and provisioning
 created one in every database. PostgreSQL refuses to drop a role its grants still
