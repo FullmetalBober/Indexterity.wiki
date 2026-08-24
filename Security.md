@@ -11,7 +11,7 @@ ones that say "no" say why rather than being left out.
 |---|---|---|
 | **`npm run audit:gate`** | is there a high or critical advisory *reachable from something we ship* | [`scripts/audit-gate.ts`](https://github.com/FullmetalBober/Indexterity/blob/dev/scripts/audit-gate.ts) |
 | **OWASP ZAP baseline** | does the origin a browser gets return what it should — headers, cookie flags, information leakage | the `zap` job in `.github/workflows/ci.yml` |
-| **Chart install into Kind** | does the release actually install, and do the alert expressions parse | the `chart` job |
+| **Chart install into Kind** | does the release actually install, and do the alert expressions parse | the `chart` job — path-filtered on ordinary PRs, and **unconditional on a `dev` → `main` release PR**, which is the last gate before a tag publishes the chart |
 | **The three test suites** | the controls below, individually — the SSRF categories, the signup gate, the scrubber, the provisioned role's privileges, cross-tenant reads returning 404 | `npm run test`, `test:int`, `test:e2e` |
 
 ### The audit gate is not `npm audit`
