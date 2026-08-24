@@ -1661,6 +1661,26 @@ Three consequences a reader will notice.
   answers success and does nothing — its anti-enumeration behaviour, kept.
   In-flight invitations to the old address expire unclaimed; they key on the
   session's email, and re-inviting is one click.
+- **No request waits on SMTP.** Every mail sent from inside a request somebody is
+  sitting in front of — the verification link, the reset link, the emailed
+  second-factor code, the change-of-address notices, an invitation — goes through
+  `sendMailDetached`, which starts the send and returns. This is not an
+  optimisation; it is the difference between a working sign-up and a broken one.
+  better-auth awaits `sendVerificationEmail` **before it answers**, so the reader's
+  sign-up costs whatever the transport costs, and the hosted deploy found what that
+  can be: the platform DROPS outbound SMTP rather than refusing it, nodemailer's
+  default connection timeout is two minutes, and one `POST /sign-up/email` took
+  **122.5 seconds** and then answered 200. Nothing is given up by not waiting —
+  `sendMail` swallows its failures and returns a boolean no caller has ever read.
+  A **job** that mails still awaits, because a task must not report success with
+  its mail in flight. Underneath, the transport states all three timeouts (10s
+  connect, 10s greeting, 20s socket) rather than inheriting them, and sets
+  `requireTLS` so that a non-465 port — which is how you get around a host that
+  blocks the standard submission ports — cannot quietly fall back to sending the
+  SMTP password in the clear. **Known limit**: a send that *fails* is still
+  invisible to the reader. `EMAIL_NOT_CONFIGURED` covers the case where mail is
+  impossible; nothing covers the case where it is configured and broken, so
+  "Send it again" answers 200 either way.
 - **Deciding who is asking costs one round trip, usually zero.** `requireSession`
   resolves `auth.api.getSession` once per request and memoizes it on the request
   object — several endpoints ask twice (the handler for the org, `guardDial` for
@@ -1734,17 +1754,35 @@ endpoints (`/request-password-reset`, `/forget-password`,
 email to somebody who did not ask for it, which is a different limit with a
 different reason.
 
-**Both limiters need to know who the client is, and they ask differently.**
-Fastify takes `TRUST_PROXY` as `true`, a hop count, or a CIDR list. better-auth
-takes only ranges: given no list it believes `X-Forwarded-For` **only when it
-carries exactly one address**, and an ingress adds itself as a second hop — so
-every caller resolved to one shared `no-trusted-ip` bucket, which is a limit that
-throttles your users and not an attacker. So the CIDR entries of `TRUST_PROXY` are
-handed to better-auth as `trustedProxies`, and behind a multi-hop proxy **a CIDR
-list is the setting that gets per-client budgets**; `TRUST_PROXY=true` leaves
-better-auth resolving nothing. `IndexterityAuthRateLimited` firing with a
-single-bucket configuration looks exactly like a brute-force attempt, which is why
-the alert names this before it names the limit.
+**Both limiters need to know who the client is, and only one of them asks.**
+Fastify resolves the address from `TRUST_PROXY`, which it takes as `true`, a hop
+count, or a CIDR list; better-auth is then handed that one answer as a one-entry
+`X-Forwarded-For` on the synthetic `Request` the mount builds for it
+(`auth/http.ts`), with whatever arrived under that name overwritten. So there is
+one resolution and one setting, and the two limiters cannot disagree.
+
+That replaced handing better-auth the CIDR entries as `trustedProxies`, which was
+right in the deployments it was written for and unusable in two others. **Behind a
+managed host** — Render, Fly, anything behind a CDN — the ranges are not published,
+so no list can be written; better-auth then believes `X-Forwarded-For` only when it
+carries exactly one address, the platform's hop makes two, and every caller
+resolves to one shared `no-trusted-ip` bucket. That is a limit which throttles your
+users and not an attacker, and it announces itself in the log: *"Rate limiting could
+not determine a client IP and is falling back to a single shared per-path bucket."*
+**Directly exposed**, the reverse: better-auth reads `X-Forwarded-For` *by default*
+and one address is the shape it trusts, so a caller could send a fresh address per
+attempt and never reach the sign-in limit — the exact hole that `TRUST_PROXY` being
+off by default exists to avoid. Overwriting the header closes both.
+
+Which leaves the dialect as the only decision, and `true` as the one to avoid: it
+trusts every hop and takes the **first** entry in `X-Forwarded-For`, which is the
+one a caller writes. Where the platform appends rather than replaces — Render does
+— that lets each attempt pick the bucket it spends. A CIDR list where you know the
+addresses, a hop count where you do not (`1` for the platform, `2` with a CDN in
+front of it), and the address is the one that platform actually saw.
+`IndexterityAuthRateLimited` firing with a single-bucket configuration looks exactly
+like a brute-force attempt, which is why the alert names this before it names the
+limit.
 
 What is still per replica: everything the Fastify limiter counts, which is every
 oRPC route. Sharing those too would mean Redis (`secondaryStorage` plus a store
