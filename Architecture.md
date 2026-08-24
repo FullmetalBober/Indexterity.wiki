@@ -136,24 +136,35 @@ an additive second implementation, not a rewrite.
 
 ```
 apps/
-  api/          NestJS + Fastify — control plane
+  api/          NestJS + Fastify — control plane, job pipeline, engine adapters
   web/          TanStack Start + shadcn — dashboard
-  agent/        deployable collector + executor (phase 2; same iface as hosted)
 packages/
-  core/         PURE analysis + safety engine. No I/O. Heavily tested. ← the heart
-  mongo/        driver wrapper: collect $indexStats, execute create/drop/hide
-  db/           Drizzle schema + migrations (Postgres) + secret sealing
-  contracts/    oRPC contracts + zod 4 schemas (shared types api ↔ web ↔ agent)
-  auth/         better-auth config (GitHub + email/password + organizations)
+  contracts/    oRPC contracts + zod 4 schemas (shared types api ↔ web)
   config/       shared tsconfig + Biome config
   metrics/      OpenTelemetry provider + scrape endpoint (§15.2); instruments stay in the apps
   errors/       what is stripped from an event before it leaves (§15.4); pure, no SDK dependency
 ```
 
-`packages/core` holds all dangerous logic as **pure functions**:
+Only what is SHARED is a package. The analysis engine, the Drizzle schema, the
+auth config and the engine adapters are all `apps/api/src/*` because exactly one
+app uses each, and a package boundary around a single consumer buys a build step
+and nothing else.
+
+Inside `apps/api/src`, the two halves are layered differently on purpose:
+
+- `analysis/`, `engine/`, `mongo/`, `postgres/`, `mssql/` are **framework-independent**
+  ports and adapters (§9). No decorators, no container — reachable and testable
+  without booting Nest, which is worth keeping.
+- everything else is **NestJS feature modules** (#333): module → controller →
+  service, and a repository only where a feature's queries earn one. The service
+  layer is where the two halves meet. `DatabaseModule` and `TenancyModule` are
+  the shared wiring — imported rather than re-provided, so the pool and the
+  tenancy rules are one instance each.
+
+`analysis/` holds all dangerous logic as **pure functions**:
 `(indexes + usage snapshots) → classified recommendations`. No database, no
-network. Pure means deterministic, testable, and trustworthy. This package gets
-the deepest test coverage.
+network. Pure means deterministic, testable, and trustworthy. It gets the
+deepest test coverage in the repo.
 
 ---
 
