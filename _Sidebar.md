@@ -5,6 +5,7 @@
 - [Plans and policy](Plans-and-policy)
 - [Connecting a cluster](Connecting-a-cluster)
 - [Security](Security)
+- [Running Indexterity](Running-Indexterity)
 
 ---
 
