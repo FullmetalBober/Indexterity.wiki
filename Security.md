@@ -343,7 +343,7 @@ see the decision log's open items.
 ### V14 Data protection
 
 **Indexterity never reads your documents.** The provisioned role
-(`idx_<hex>`) has no `find` on your collections — it holds `listDatabases`,
+(`indexterity`) has no `find` on your collections — it holds `listDatabases`,
 `serverStatus`, the `queryStats` actions, index and collection *statistics*, and
 `find` on `system.profile` and `config.collections` alone. The admin string used
 to create it is used once and never persisted.

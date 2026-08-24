@@ -105,7 +105,7 @@ db.grantPrivilegesToRole("indexterityAnalyze", [
 Sections 1 and 2 are the manual path. If the string you paste on the connect
 form can create users, the form offers to do it for you instead: it creates the
 `indexterityEngine` role — the privileges above and nothing else, so still no
-`find` on your collections — and an `idx_…` user holding it. The string you
+`find` on your collections — and an `indexterity` user holding it. The string you
 pasted is used once and never stored; only the new user's string is kept
 (envelope-encrypted), and it is shown to you once.
 
@@ -114,7 +114,7 @@ The offer needs three actions on `admin`:
 | Action | What it is for |
 | --- | --- |
 | `createRole` | defining the `indexterityEngine` role |
-| `createUser` | creating the `idx_…` user |
+| `createUser` | creating the `indexterity` user |
 | `grantRole` | attaching that role to that user |
 
 `userAdminAnyDatabase` carries all three, and so does `root`. The preflight
@@ -127,14 +127,59 @@ stored (encrypted) and dialed on every collect.
 and API, and no connection string it issues can create one — follow sections 1
 and 2 there and connect with the user you made.
 
-Revoke the provisioned user whenever you like: `db.dropUser("idx_…")` in
+Revoke the provisioned user whenever you like: `db.dropUser("indexterity")` in
 `admin`. Disconnecting the cluster hands you that exact command, because by then
 the control plane no longer holds credentials that could run it.
+
+### The name is fixed, and that is the point
+
+The scoped user is called `indexterity` on every engine — not a random
+`idx_<hex>` per connection. Two things follow.
+
+**A cluster stops collecting abandoned users.** Provisioning creates the user
+with admin credentials that are then thrown away, so nothing in Indexterity can
+ever drop one. With a random name, connect → disconnect → connect left three
+logins behind for somebody to find later and be unable to attribute.
+
+**The same cluster cannot be connected twice.** The second provision asks the
+server to create a user it already has, and the server refuses. That refusal is
+the duplicate check — no rule invented over connection strings, which can spell
+one server a dozen ways (`mongodb+srv` versus a seed list, an alias versus an IP,
+with or without a database, options in any order). The name is the identity.
+
+You will see it as a 422 naming both readings, because the server cannot tell
+them apart: either the cluster is already connected here — open it instead of
+adding it again — or it was disconnected and the user outlived it, in which case
+the message carries the exact statements that remove it.
+
+### Removing the scoped user
+
+| Engine | What removes it |
+| --- | --- |
+| MongoDB | `db.getSiblingDB("admin").dropUser("indexterity")` |
+| SQL Server | `DROP USER` in each database, **then** `DROP LOGIN indexterity` |
+| PostgreSQL | `DROP OWNED BY "indexterity"` in each database, **then** `DROP ROLE "indexterity"` |
+
+The two-step forms are not belt-and-braces, they are required. SQL Server refuses
+to drop a login while any database user still maps to it, and provisioning
+created one in every database. PostgreSQL refuses to drop a role its grants still
+point at — the `CONNECT` on each database and `USAGE` on each schema are enough
+to hold it down:
+
+```
+DROP ROLE "indexterity";
+ERROR:  role "indexterity" cannot be dropped because some objects depend on it
+DETAIL:  1 object in database postgres
+```
+
+`DROP OWNED BY` clears them, and it clears them **per database**: run it in one
+and the `DROP ROLE` still fails, naming the next. Both measured on PostgreSQL
+18.4.
 
 ### SQL Server
 
 The same offer, with SQL Server's own vocabulary. An admin string that can
-create logins gets you an `idx_…` **login**, granted exactly what the connect
+create logins gets you an `indexterity` **login**, granted exactly what the connect
 form probes and nothing else:
 
 | Grant | Scope | What it is for |

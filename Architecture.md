@@ -1284,7 +1284,7 @@ server, not by promise.
 
 **Automated (admin-string onboarding).** `POST /clusters/provision` accepts an
 admin connection string, uses it ONCE to create the role + a dedicated user
-(`idx_<hex>`) on the customer cluster, verifies the scoped credentials
+(`indexterity`) on the customer cluster, verifies the scoped credentials
 authenticate, and stores only the scoped string (sealed, §10.3). The admin
 string is never persisted. Re-provisioning refreshes the role's privileges via
 `updateRole`, so app updates can evolve the grant. The exact role
