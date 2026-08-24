@@ -978,6 +978,12 @@ sits behind two ports plus a session factory (`apps/api/src/engine/ports.ts`):
   `clusters.engine` column picks the adapter per cluster; adding an engine is
   one new adapter directory plus one registry line, with zero pipeline changes.
 
+The vocabulary those signatures are written in — `IndexSpec`, `QueryShape`,
+`ServerHealth` and the shapes they are built from — is `src/engine/types.ts`,
+next to the ports rather than under `src/analysis`. That is what lets an adapter
+be read without reading the layer that consumes it, and it is the direction the
+dependency has to run: `engine/` may not import from `analysis/`.
+
 The analysis core (`src/analysis`) is pure and engine-neutral; the jobs, the
 connection pool, and the API speak only the ports. MongoDB
 (`src/mongo/adapter.ts`) is the reference adapter; SQL Server
