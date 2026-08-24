@@ -3064,7 +3064,7 @@ tick would dispatch and exit before executing anything. Two things trigger it:
   occurrence in `worker_watermarks`, so concurrent tickers dispatch each
   occurrence exactly once, which is what retired the chart's old one-replica
   cap.
-- **`POST /api/internal/tick` (`RUN_CRONJOB=false`),** for an external clock.
+- **`GET /api/internal/tick` (`RUN_CRONJOB=false`),** for an external clock.
   The request runs the same tick — claim, enqueue, **drain** — because nothing
   LISTENs any more: if this request did not drain, nothing would. It is bounded
   at 25 seconds, under the 30-60 s platform proxy floors: past the deadline the
@@ -3077,6 +3077,28 @@ tick would dispatch and exit before executing anything. Two things trigger it:
   constant time over a SHA-256 of both sides, since `timingSafeEqual` throws on
   a length mismatch and throwing on the wrong length leaks the length (D88).
 
+  **`GET`, and only `GET` — `POST` is not routed and answers 404 (#315).** The
+  endpoint changes state, so by the letter of HTTP it wanted `POST`, and that is
+  what it was; the verb turned out to be the thing standing between an operator
+  and a working schedule. The audience for this flag is the host that sleeps,
+  and what such a host comes with is a **URL pinger** — an uptime monitor, a
+  platform cron field that takes a URL, a status-page checker — most of which
+  send `GET` and nothing else, so answering only `POST` left those operators
+  running a second machine with `curl` purely to re-spell the request. The
+  change is a method swap rather than a redesign because both halves of
+  safe-method semantics were already satisfied, by decisions made for other
+  reasons: an intermediary may **repeat** the request, which is free here by
+  construction since occurrence claims mean a prefetch or a double-send cannot
+  dispatch twice; and it may **reuse** the answer, which is refused outright,
+  because `security-headers.ts` puts `cache-control: no-store, max-age=0` on
+  every response this api sends. That header is the load-bearing one — a cached
+  `200` is the worst failure available here, a scheduler being told the pipeline
+  ran while nothing runs at all, and it is silent — so the integration suite
+  asserts it on this route rather than trusting the global hook. `POST` is not
+  kept alongside: two verbs for one action doubles what a misconfiguration can
+  look like, and a stale `POST` scheduler getting a 404 is loud, immediate and
+  names what to change.
+
 A pass is claimed against its most recent **occurrence**, not against an elapsed
 interval, and that one choice buys three properties: two triggers firing a
 minute apart compute the same occurrence so only one claim wins (no lock); a
@@ -3087,7 +3109,7 @@ interval reading would have drifted (D86).
 **Hosts that sleep are a supported topology, with the caveats named.** On a host
 that sleeps when idle, or a database that suspends its compute, a resident
 schedule does not slow down — it stops. The external clock is the answer: any
-scheduler that can POST with a bearer header drives the pipeline in
+scheduler that can fetch a URL with a bearer header drives the pipeline in
 request-sized bites, and the work happens *inside* the request window, which is
 exactly what a platform that freezes the container after the response needs. The
 one loss on such a platform is the post-deadline tail of a long drain — a frozen
