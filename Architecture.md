@@ -978,6 +978,15 @@ sits behind two ports plus a session factory (`apps/api/src/engine/ports.ts`):
   `clusters.engine` column picks the adapter per cluster; adding an engine is
   one new adapter directory plus one registry line, with zero pipeline changes.
 
+Four more things are engine-neutral and sit beside the ports rather than inside
+an adapter: `engine/tls.ts` (the `ALLOW_INSECURE_CLUSTER_TLS` escape hatch and
+`InsecureConnectionError`), `engine/version.ts` (the
+`ALLOW_UNTESTED_DATABASE_VERSION` reader and `UnsupportedServerError`),
+`engine/provision.ts` (the fixed scoped-user name, `ProvisionDeniedError` and
+the already-provisioned wording) and `engine/observe.ts`. All but the last lived
+in `src/mongo/` until #329, for no better reason than MongoDB being the first
+adapter written.
+
 The vocabulary those signatures are written in — `IndexSpec`, `QueryShape`,
 `ServerHealth` and the shapes they are built from — is `src/engine/types.ts`,
 next to the ports rather than under `src/analysis`. That is what lets an adapter
@@ -1154,8 +1163,8 @@ end-of-life), tested ceiling 2025 (17.x). Both 2022 (16.0 CU24) and 2025
 semantic — including the REBUILD counter reset, which 2025 still performs.
 2025's new index types (VECTOR = type 8, JSON = type 9) fall outside the
 rowstore filter and stay invisible to the pipeline by design. Newer than 2025
-refuses with `ALLOW_UNTESTED_MSSQL_VERSION=true` as the operator escape hatch,
-same shape as MongoDB's; CI runs the adapter suite against both supported
+refuses with `ALLOW_UNTESTED_DATABASE_VERSION=true` as the operator escape
+hatch — one flag for every engine, read in `engine/version.ts`; CI runs the adapter suite against both supported
 series so the ceiling stays tested rather than trusted.
 
 **Workload shapes (#201)** come from Query Store PLANS, not statement text:
@@ -1371,9 +1380,13 @@ addresses; the practical mitigations in place are the per-user dial budget and
 the fact that a rebound target still has to speak the MongoDB wire protocol and
 authenticate before anything is stored.
 
-**The transport must be encrypted, and validated.** `mongo/client.ts` is the one
-place a driver client is constructed, and it refuses a string that would not
-connect over validated TLS unless `ALLOW_INSECURE_CLUSTER_TLS=true`.
+**The transport must be encrypted, and validated.** Each adapter's client module
+is the one place that engine's driver client is constructed
+(`mongo/client.ts`, `postgres/client.ts`, `mssql/client.ts`), and each refuses a
+string that would not connect over validated TLS unless
+`ALLOW_INSECURE_CLUSTER_TLS=true`. The rules are per driver — a `sslmode`
+ladder, an `Encrypt`/`TrustServerCertificate` pair, `tls`/`tlsInsecure` — but
+the flag and the refusal they all raise are one thing, in `engine/tls.ts`.
 
 The chokepoint is the design, not a detail. There were four `new MongoClient`
 sites — the pooled session, the onboarding diagnosis, and provisioning's admin
@@ -3449,7 +3462,7 @@ in both directions:
   `WEB_SENTRY_DSN`, which no process reads because it splits them into the names
   each already does (§15.0);
 - every declared variable is settable from at least one home, which is how
-  `RETENTION_DAYS`, `ALLOW_UNTESTED_MONGO_VERSION` and the two rate limits were
+  `RETENTION_DAYS`, `ALLOW_UNTESTED_DATABASE_VERSION` and the two rate limits were
   found to be reachable through nothing but `extraEnv`.
 
 It reads the chart as text and expands `{{ include }}` against `_helpers.tpl`

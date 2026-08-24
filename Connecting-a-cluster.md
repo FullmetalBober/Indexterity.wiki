@@ -25,8 +25,8 @@ or repointed later cannot be half-changed.
 
 A major series newer than anything tested is refused too — this engine drops and
 builds indexes on a live database, and a major release is where command
-behaviour moves. Set `ALLOW_UNTESTED_MONGO_VERSION=true` to run ahead of the
-tested range.
+behaviour moves. Set `ALLOW_UNTESTED_DATABASE_VERSION=true` to run ahead of
+the tested range — one flag, whichever engine the cluster is.
 
 ## 1. Analyze-only (read-only mode)
 
