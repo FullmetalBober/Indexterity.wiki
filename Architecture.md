@@ -1681,6 +1681,24 @@ Three consequences a reader will notice.
   invisible to the reader. `EMAIL_NOT_CONFIGURED` covers the case where mail is
   impossible; nothing covers the case where it is configured and broken, so
   "Send it again" answers 200 either way.
+- **The verification link lands somewhere that can report the outcome** (#324).
+  better-auth builds the link with the caller's `callbackURL` and falls back to
+  `/` — the marketing page, which is deliberately static, has no loader and makes
+  no api call, so it could report nothing at all. Success and failure looked
+  identical: confirmed, signed out, on a marketing page, with an expired link
+  redirecting to the same place carrying a `?error=` nothing read. The fallback is
+  now rewritten to `${WEB_ORIGIN}/verified` in `sendVerificationEmail` itself
+  rather than at the callers, because there are three of them and one cannot pass
+  it: `signIn.email` uses the same `callbackURL` field for where a *successful*
+  sign-in lands, so the mail that rides along with a refused sign-in has no way to
+  choose. A caller that named a destination keeps it, which leaves change-email on
+  `/app/account`. The page tells `TOKEN_EXPIRED` and `INVALID_TOKEN` apart, offers
+  the resend on both, and refuses to read an unknown code as success.
+  `autoSignInAfterVerification` stays **off**, deliberately: it would turn a
+  forwarded email, a shared inbox or a mail archive into a session on an account
+  that holds the connection strings for somebody's databases. The link proves the
+  address; the password proves the person, and the page says so, because a reader
+  who is not told waits to be let in.
 - **Deciding who is asking costs one round trip, usually zero.** `requireSession`
   resolves `auth.api.getSession` once per request and memoizes it on the request
   object — several endpoints ask twice (the handler for the org, `guardDial` for
