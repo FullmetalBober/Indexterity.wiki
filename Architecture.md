@@ -166,6 +166,26 @@ provider of its own (#354). That is the checkable version of the sentence above:
 a controller listed at the root would be a feature that has not been given its
 module yet.
 
+**A provider exists where there is a dependency to inject, and nowhere else.** So
+`errors` has one for the dial budget (the count lives in postgres), `mail` one for
+reading a cluster's owners, `billing` one for counting seats, `metrics` one for the
+gauges that read the api's own pool, and `auth` one for the two refusals that need
+the database. `jobs` holds the six per-cluster passes, so a pass can be handed a
+service rather than importing one — the queue itself stays graphile-worker, which
+is a durable postgres queue with cross-replica locking that neither Nest package
+replaces.
+
+The other direction is the same rule read backwards, and it is why the list in
+`app.module.ts` is shorter than the directory listing. `analysis/` is pure
+functions; dependency injection pays for substitutability, lifecycle and
+interception, and a function with nothing to substitute gets none of the three.
+`config/` is read before a container exists, because validating the environment is
+what lets one start. `orpc/`'s `Implement` is a decorator applied when a class is
+defined. The three adapters build a connection per cluster and close it with the
+lease that opened it — a per-lease lifetime, not a container one. Those directories
+have no module at all, and that is deliberate: an empty one provides nothing and
+says nothing, so the reasoning lives beside the import list it is absent from.
+
 `analysis/` holds all dangerous logic as **pure functions**:
 `(indexes + usage snapshots) → classified recommendations`. No database, no
 network. Pure means deterministic, testable, and trustworthy. It gets the
