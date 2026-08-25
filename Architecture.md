@@ -130,6 +130,24 @@ The data plane is defined by **one interface**; hosted-direct and agent are two
 implementations. Building hosted-direct first does not preclude the agent — it is
 an additive second implementation, not a rewrite.
 
+**Reachability is a third axis, not a third mode.** Hosted-direct requires the
+cluster be reachable from our egress, and a VPC-only or on-prem database is not
+— at any price, which makes it unonboardable rather than merely awkward. A
+tunnel changes the route without changing the mode: the adapters still open a
+socket to a real server and still speak the same interface. Self-hosted installs
+get this today by running a WireGuard client as a sidecar in the api pod, which
+is configuration rather than code — the pod's network namespace is shared, so
+the route is simply there
+([chart README](https://github.com/FullmetalBober/Indexterity/blob/main/deploy/helm/indexterity/README.md#reaching-a-database-over-a-vpn),
+D109). Making it per-cluster on a hosted install is
+[#353](https://github.com/FullmetalBober/Indexterity/issues/353) and turns on the
+network guard rather than on the tunnel; see §10.2.
+
+Worth being precise about what a tunnel does not buy, because it is easy to
+oversell: the connection string is still stored here and still opened here.
+Only the agent's remote-adapter phase makes "credentials never leave the
+customer's network" true, and the two claims must not blur.
+
 ---
 
 ## 5. Monorepo layout (Turbo)
@@ -1506,6 +1524,18 @@ IPv4-mapped IPv6 (`::ffff:10.0.0.5`) is unwrapped before classification — the
 classic bypass. Every host in a multi-host string is checked, so a public host
 cannot smuggle a private one alongside it. An unresolvable host is allowed
 through to fail as "unreachable", which is honest and leaks nothing.
+
+*A tunnel does not change what is dialable, only what is routable.* A cluster
+reached over a VPN is an RFC1918 address, so on a self-hosted install it needs
+`ALLOW_PRIVATE_CLUSTER_TARGETS` exactly as a cluster on the same LAN does — the
+guard classifies addresses and knows nothing about routes. That flag is global,
+which is precisely why the recipe is documented for self-hosted installs and not
+offered on the hosted one: setting it there would admit *every* tenant to our
+own private network, which is the primitive this section closed. A per-cluster
+allowance scoped to a tunnel — where a tunnelled dial may reach PRIVATE, an
+untunnelled one may not, FORBIDDEN stays forbidden either way, and the tunnel's
+own endpoint is itself checked as a public target — is #353's real design work,
+and it is the network guard's problem rather than WireGuard's.
 
 *Residual risk:* DNS may change between the check and the driver's own
 resolution (rebinding). Closing it needs the driver to accept pre-resolved

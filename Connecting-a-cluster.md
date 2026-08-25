@@ -531,6 +531,70 @@ reports, since that is the one place you would ever see it.
 says so. It would be indistinguishable from a broken cluster on every panel
 afterwards; disconnect it instead.
 
+## 5.2 Reaching a cluster with no public endpoint
+
+Everything above assumes Indexterity can open a socket to your database. A
+cluster inside a VPC with no public endpoint, or on-prem behind a firewall, is
+not reachable from a control plane sitting somewhere else — and no connection
+string fixes that.
+
+On the **hosted service** the answer today is an IP allowlist: allow our egress
+addresses and the cluster becomes reachable. A per-cluster tunnel, so the
+address you allowlist is a property of your own tunnel rather than of wherever
+we happen to be hosted, is
+[#353](https://github.com/FullmetalBober/Indexterity/issues/353); a relay agent
+you run is [#272](https://github.com/FullmetalBober/Indexterity/issues/272).
+Neither has shipped.
+
+**Self-hosted, this already works, and it is configuration rather than a
+feature.** Run a WireGuard client as a sidecar container in the api pod. A
+sidecar shares the pod's network namespace, so the route it creates is the
+route the api dials through — the application does not know a tunnel exists,
+and the three drivers keep talking to a real server over a real socket.
+
+The recipe, with values, is in the chart's README under
+[Reaching a database over a VPN](https://github.com/FullmetalBober/Indexterity/blob/main/deploy/helm/indexterity/README.md#reaching-a-database-over-a-vpn).
+Four things about it are worth stating here, because each is a place people get
+it wrong:
+
+**Set `ALLOW_PRIVATE_CLUSTER_TARGETS=true` as well.** A cluster behind a VPN is
+an RFC1918 address by definition, and the network guard
+([Architecture §10.2](Architecture#102-the-control-plane-dials-customer-hosts--ssrf-and-the-front-door))
+refuses those by default. The tunnel will come up and every cluster behind it
+will still be refused until you say so. `helm install` now points this out when
+it sees the one and not the other. It is safe here only because sign-up is
+invite-only — on an install strangers can register on, that flag hands them the
+same reach into your network.
+
+**Point the pod's DNS at a resolver behind the tunnel.** A private replica set's
+member names mean something only on your side of it. Without `dnsConfig` the pod
+cannot look up the hosts the connection string names, and the failure arrives as
+"unreachable", which reads like a firewall problem and sends you looking in the
+wrong place.
+
+**Keep the privilege in the sidecar.** WireGuard needs `NET_ADMIN` — and
+`/dev/net/tun` too, but only when the image falls back to userspace WireGuard
+because the node has no `wireguard` module; kernel WireGuard needs the
+capability and nothing else. The api container needs neither, and the chart's
+defaults drop every capability and run it as non-root. Putting the tunnel in
+its own container is what lets both be true at once, and it is verified rather
+than assumed: an app container with `cap-drop ALL`, a non-root user and no
+device mount reaches a mongod bound to an address that exists only inside the
+tunnel the sidecar built.
+
+**TLS is still required, and the metadata endpoint is still refused.** The
+tunnel carries ciphertext and adds a second layer rather than replacing the
+first, so a cluster reached through it still needs a certificate Indexterity can
+validate. `169.254.169.254` and the other never-a-database ranges stay blocked
+whatever route exists to them — a peer whose `AllowedIPs` covers them is a
+misconfiguration.
+
+One thing a tunnel does **not** buy, on any install: your credentials still
+leave your network. The connection string is stored by Indexterity and opened by
+Indexterity. A tunnel changes which addresses are reachable, not where the
+secret lives — only an agent that runs the queries inside your network would
+change that, and that is #272 rather than this.
+
 ## 6. Replica sets — which members get read
 
 `$indexStats` *and* `$collStats latencyStats` are per member; both sum all of
