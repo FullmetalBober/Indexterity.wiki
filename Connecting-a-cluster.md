@@ -413,10 +413,30 @@ shape, and walking all of it is work nobody asked for — plus recommendations f
 indexes on data that is about to be dropped.
 
 So the connect form asks. Check access first: the answer lists every user
-database the credentials can see (never `admin`, `local` or `config`), each
-ticked, and unticking one leaves it alone. The cluster's **Settings** tab has the
-same list afterwards, read live from the cluster, so a database created last week
-is offerable today.
+database the credentials can see, each ticked, and unticking one leaves it alone.
+The cluster's **Settings** tab has the same list afterwards, read live from the
+cluster, so a database created last week is offerable today.
+
+**What counts as a user database**, which is the same question on all three
+engines and now has the same answer: the databases the *engine* owns and uses are
+excluded by name, and nothing else is.
+
+| Engine | Never listed |
+|---|---|
+| MongoDB | `admin`, `local`, `config` |
+| PostgreSQL | none by name — templates and anything with connections disabled cannot be dialled at all, so they never appear |
+| SQL Server | `master`, `tempdb`, `model`, `msdb` (and anything not ONLINE) |
+
+PostgreSQL's `postgres` is the awkward one and gets a narrower rule: it is not a
+system database — `initdb` creates it so that a client has somewhere to connect
+before anything else exists — but on almost every install it holds nothing. So it
+is listed **only when it holds a table of yours**. An install that really does
+keep application tables in `postgres` sees it and can observe it; everyone else
+sees one application database and is not asked to choose between it and an empty
+one.
+
+If your cluster has exactly one database, nothing is asked and it is observed.
+The choice appears at two.
 
 **Everything is observed unless you say otherwise.** That is the default at
 connect time and it is what every cluster connected before this existed does — a

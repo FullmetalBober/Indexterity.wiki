@@ -1022,8 +1022,10 @@ sits behind two ports plus a session factory (`apps/api/src/engine/ports.ts`):
 - **`IndexExecutor`** — the only write surface (hide/unhide/drop/create);
   implementations must enforce read-only mode structurally.
 - **`EngineSession`** — a pooled connection exposing both, plus
-  `listDatabaseNames()` (system namespaces pre-filtered per engine) and
-  `ping()` (rotation's verification probe). A cluster whose owner narrowed the
+  `listDatabaseNames()` (user databases only — the databases the engine itself
+  owns are excluded BY NAME in each adapter, which is the one rule all three
+  follow; PostgreSQL's `postgres` is not one of them and is listed only when it
+  holds a user table) and `ping()` (rotation's verification probe). A cluster whose owner narrowed the
   observe selection is leased through `ObservedSession`
   (`src/engine/observe.ts`), which filters that one method to the selection.
   The filter is in the LEASE and not in the pool: `connection-pool.ts` keys
