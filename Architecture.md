@@ -161,6 +161,11 @@ Inside `apps/api/src`, the two halves are layered differently on purpose:
   the shared wiring — imported rather than re-provided, so the pool and the
   tenancy rules are one instance each.
 
+`app.module.ts` is an `imports` list and nothing else — no controller and no
+provider of its own (#354). That is the checkable version of the sentence above:
+a controller listed at the root would be a feature that has not been given its
+module yet.
+
 `analysis/` holds all dangerous logic as **pure functions**:
 `(indexes + usage snapshots) → classified recommendations`. No database, no
 network. Pure means deterministic, testable, and trustworthy. It gets the
