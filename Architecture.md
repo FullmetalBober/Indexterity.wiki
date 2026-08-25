@@ -1154,17 +1154,39 @@ which is why the provisioned role is analysis-only and `diagnose`'s APPLY tier
 reports "cannot apply" as the intended shape for a read-only cluster rather than
 as a fault.
 
-A `SECURITY DEFINER` function owned by the table owner does sidestep this, and
-was measured working on 18.4 — but not for the statement this adapter issues.
-`CREATE INDEX CONCURRENTLY` is banned from every PL context outright, a
-`SECURITY DEFINER` procedure cannot do transaction control at all, and `dblink`
-escapes the function context only to deadlock against its own caller, because
-CIC waits out every transaction that can see the table including the one blocked
-reading the dblink result. The variants that do work each cost something the
-trade has not been made on — a password at rest inside `pg_proc`, or an
-`ACCESS EXCLUSIVE` lock for the whole build. Investigated and parked in
-[#332](https://github.com/FullmetalBober/Indexterity/issues/332); the limitation
-above is the current behaviour and is deliberate.
+**Unless pg_cron is installed**, which is the second apply route (#332) and the
+one that keeps the promise. `CREATE INDEX CONCURRENTLY` is banned from every PL
+context, so a plain `SECURITY DEFINER` function cannot issue it, and `dblink`
+escapes the function context only to deadlock against its own caller — CIC waits
+out every transaction that can see the table, including the one blocked reading
+the dblink result. A **pg_cron job** runs its command in a background worker
+outside any transaction block, where CIC is accepted, and a job scheduled from
+inside a `SECURITY DEFINER` function **runs as the definer**. So the scoped role
+calls the function, the build runs as the table owner, and no credential is
+stored anywhere — which is what makes this a better trade than the dblink
+variant, whose function body has to carry the owner's password in world-readable
+`pg_proc`.
+
+Four measured facts shape it, all on 18.6 with pg_cron 1.6:
+
+- **One statement per job.** A multi-statement pg_cron command *is* wrapped in a
+  transaction and CIC is refused inside it. So a job cannot unschedule itself,
+  and settling is a later tick's business — which is what makes a build here
+  asynchronous, and why `BUILDING` finally has a writer.
+- **The function lives in the cron database.** `CREATE EXTENSION pg_cron`
+  installs schema `cron` in exactly one database and it exists in no other, so
+  the scoped role dials *that* one and names its target as an argument.
+  `SHOW cron.database_name` finds it and needs no privilege.
+- **The job history alone lies.** The scheduled statement carries
+  `IF NOT EXISTS`, so once a failed build has left its invalid carcass every
+  later run reports `succeeded`. The catalog alone cannot tell a running build
+  from a broken one either — both read `indisvalid=false`. Settling reads both.
+- **`shared_preload_libraries` means a restart.** That is the real cost, and the
+  only one: superuser, once, and nothing after it needs one.
+
+The scoped role gains `EXECUTE` on three functions and nothing else — it still
+answers `permission denied for schema cron` if it tries to schedule anything
+itself, and still cannot read a table.
 
 **Statistics survive a clean restart and not a crash.** A crash discards every
 cumulative counter *and* sets `pg_stat_database.stats_reset` to NULL rather than
