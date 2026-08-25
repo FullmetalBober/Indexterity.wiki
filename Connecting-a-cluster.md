@@ -468,10 +468,26 @@ the ones they cannot read. Two ways forward, both keeping every measurement: gra
 that login access on the cluster yourself, or rotate to a connection string that
 already has it.
 
-If access is lost *after* the tick — a user dropped, a database restored over — the
-collect skips that one database and keeps walking the rest of the cluster. It used
-to abort the entire pass on the first database it could not reach, so one
-inaccessible database cost every measurement on the cluster.
+**The same shape reaches every engine, from your own connection strings.** A
+credential that can *list* a cluster's databases and read only *some* of them is
+what a scoped user normally is, whoever created it:
+
+- **MongoDB** — a user holding the cluster-wide `listDatabases` action with
+  per-database grants that do not cover everything. Every read of an uncovered
+  database answers `not authorized on <db>`.
+- **PostgreSQL** — a role without `CONNECT` on a database, which is what revoking
+  `PUBLIC`'s default grant leaves behind. The refusal is `permission denied for
+  database "<db>"`, and it arrives when we first dial that database.
+- **SQL Server** — Msg 916, as above.
+
+All three are treated identically: the settings screen names the databases the
+stored credentials cannot read and refuses the save rather than starting to
+"observe" something we will never see.
+
+If access is lost *after* the tick — a user dropped, a database restored over, a
+grant revoked — the collect skips that one database and keeps walking the rest of
+the cluster. It used to abort the entire pass on the first database it could not
+reach, so one inaccessible database cost every measurement on the cluster.
 
 (MongoDB's provisioned role is cluster-wide for the same reason, and gives up less
 by being so: it grants index *metadata* actions and explicitly withholds reading a
