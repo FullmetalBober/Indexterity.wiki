@@ -553,7 +553,7 @@ route the api dials through — the application does not know a tunnel exists,
 and the three drivers keep talking to a real server over a real socket.
 
 The recipe, with values, is in the chart's README under
-[Reaching a database over a VPN](https://github.com/FullmetalBober/Indexterity/blob/main/deploy/helm/indexterity/README.md#reaching-a-database-over-a-vpn).
+[Reaching a database over a VPN](https://github.com/FullmetalBober/Indexterity/blob/dev/deploy/helm/indexterity/README.md#reaching-a-database-over-a-vpn).
 Four things about it are worth stating here, because each is a place people get
 it wrong:
 

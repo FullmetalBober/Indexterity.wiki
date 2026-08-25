@@ -138,7 +138,7 @@ socket to a real server and still speak the same interface. Self-hosted installs
 get this today by running a WireGuard client as a sidecar in the api pod, which
 is configuration rather than code — the pod's network namespace is shared, so
 the route is simply there
-([chart README](https://github.com/FullmetalBober/Indexterity/blob/main/deploy/helm/indexterity/README.md#reaching-a-database-over-a-vpn),
+([chart README](https://github.com/FullmetalBober/Indexterity/blob/dev/deploy/helm/indexterity/README.md#reaching-a-database-over-a-vpn),
 D109). Making it per-cluster on a hosted install is
 [#353](https://github.com/FullmetalBober/Indexterity/issues/353) and turns on the
 network guard rather than on the tunnel; see §10.2.
