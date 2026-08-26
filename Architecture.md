@@ -1535,21 +1535,27 @@ through to fail as "unreachable", which is honest and leaks nothing.
 inside a customer's VPN it either fails or — worse — answers about a different
 host than the one about to be dialled. And relaxing it to admit PRIVATE would
 admit every tenant to our own network, which is the primitive this section
-closed. `tunnel/guard.ts` replaces it and is strictly **narrower**:
+closed.
 
-- the same FORBIDDEN tier, read from the same `classifyAddress` table, so
-  metadata and link-local stay refused whatever route reaches them. There is one
-  table of what an address *is*; only what a category *means* differs
-- plus `AllowedIPs` containment, which the direct path has no equivalent of — a
-  peer that did not agree to carry an address cannot be asked to
-- applied to every address the **customer's** resolver returns, at dial time,
-  which is the only place the addresses actually dialled are known
+Both routes live in the same file, behind one `assertDialTargetsAllowed`, so
+this section describes one place rather than two. What differs is only what a
+category *means* — the table of what an address *is* is shared:
 
-At onboarding only literals can be judged; a name is deliberately let through to
-be judged when it resolves. That is the same check moved to the only moment it
-can be made honestly, not a gap left open. The tunnel's own gateway is an
-outbound dial we make from a customer-supplied address, so it goes through the
-ordinary guard as a PUBLIC target in its own right.
+| | PRIVATE | FORBIDDEN |
+|---|---|---|
+| direct | refused unless `ALLOW_PRIVATE_CLUSTER_TARGETS` | refused |
+| tunnel | **the point**, allowed | refused |
+
+The tunnelled route adds `AllowedIPs` containment, which the direct one has no
+equivalent of, and it resolves names **through the tunnel** — on the customer's
+own resolver, so onboarding judges the same addresses the dial will use rather
+than a weaker approximation. An unresolvable name is allowed through on both
+routes for the same reason: it is undialable anyway, and "unreachable" is a
+better message than a security error about a host that does not exist.
+
+The tunnel's own gateway is an outbound dial we make from a customer-supplied
+address, so it goes through the direct route as a PUBLIC target in its own
+right.
 
 *Residual risk:* DNS may change between the check and the driver's own
 resolution (rebinding). Closing it needs the driver to accept pre-resolved
