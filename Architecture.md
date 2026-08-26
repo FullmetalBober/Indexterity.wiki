@@ -134,14 +134,19 @@ an additive second implementation, not a rewrite.
 cluster be reachable from our egress, and a VPC-only or on-prem database is not
 — at any price, which makes it unonboardable rather than merely awkward. A
 tunnel changes the route without changing the mode: the adapters still open a
-socket to a real server and still speak the same interface. Self-hosted installs
-get this today by running a WireGuard client as a sidecar in the api pod, which
-is configuration rather than code — the pod's network namespace is shared, so
-the route is simply there
+socket to a real server and still speak the same interface.
+
+An owner pastes the `wg0.conf` their network already uses and the control plane
+terminates that peering **in its own process** — userspace WireGuard over an
+in-process TCP/IP stack, needing no capability and no agent on the customer's
+side (D110, `apps/api/src/tunnel/`). `clusters.tunnel_id` says which peering
+reaches a cluster; null is the ordinary case. Each tunnel owns its own netstack,
+which is what makes two tenants on overlapping RFC1918 ranges a non-question
+rather than a routing conflict — and why a shared sidecar, which has one routing
+table per pod, cannot serve the hosted case however many capabilities it is
+granted. Self-hosted installs that would rather route at the node still can
 ([chart README](https://github.com/FullmetalBober/Indexterity/blob/dev/deploy/helm/indexterity/README.md#reaching-a-database-over-a-vpn),
-D109). Making it per-cluster on a hosted install is
-[#353](https://github.com/FullmetalBober/Indexterity/issues/353) and turns on the
-network guard rather than on the tunnel; see §10.2.
+D109).
 
 Worth being precise about what a tunnel does not buy, because it is easy to
 oversell: the connection string is still stored here and still opened here.
@@ -1525,17 +1530,26 @@ classic bypass. Every host in a multi-host string is checked, so a public host
 cannot smuggle a private one alongside it. An unresolvable host is allowed
 through to fail as "unreachable", which is honest and leaks nothing.
 
-*A tunnel does not change what is dialable, only what is routable.* A cluster
-reached over a VPN is an RFC1918 address, so on a self-hosted install it needs
-`ALLOW_PRIVATE_CLUSTER_TARGETS` exactly as a cluster on the same LAN does — the
-guard classifies addresses and knows nothing about routes. That flag is global,
-which is precisely why the recipe is documented for self-hosted installs and not
-offered on the hosted one: setting it there would admit *every* tenant to our
-own private network, which is the primitive this section closed. A per-cluster
-allowance scoped to a tunnel — where a tunnelled dial may reach PRIVATE, an
-untunnelled one may not, FORBIDDEN stays forbidden either way, and the tunnel's
-own endpoint is itself checked as a public target — is #353's real design work,
-and it is the network guard's problem rather than WireGuard's.
+*A tunnelled cluster substitutes this guard rather than relaxing it* (D110).
+`assertTargetsAllowed` resolves on **our** side, so for a name that exists only
+inside a customer's VPN it either fails or — worse — answers about a different
+host than the one about to be dialled. And relaxing it to admit PRIVATE would
+admit every tenant to our own network, which is the primitive this section
+closed. `tunnel/guard.ts` replaces it and is strictly **narrower**:
+
+- the same FORBIDDEN tier, read from the same `classifyAddress` table, so
+  metadata and link-local stay refused whatever route reaches them. There is one
+  table of what an address *is*; only what a category *means* differs
+- plus `AllowedIPs` containment, which the direct path has no equivalent of — a
+  peer that did not agree to carry an address cannot be asked to
+- applied to every address the **customer's** resolver returns, at dial time,
+  which is the only place the addresses actually dialled are known
+
+At onboarding only literals can be judged; a name is deliberately let through to
+be judged when it resolves. That is the same check moved to the only moment it
+can be made honestly, not a gap left open. The tunnel's own gateway is an
+outbound dial we make from a customer-supplied address, so it goes through the
+ordinary guard as a PUBLIC target in its own right.
 
 *Residual risk:* DNS may change between the check and the driver's own
 resolution (rebinding). Closing it needs the driver to accept pre-resolved

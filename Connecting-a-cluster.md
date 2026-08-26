@@ -538,62 +538,71 @@ cluster inside a VPC with no public endpoint, or on-prem behind a firewall, is
 not reachable from a control plane sitting somewhere else — and no connection
 string fixes that.
 
-On the **hosted service** the answer today is an IP allowlist: allow our egress
-addresses and the cluster becomes reachable. A per-cluster tunnel, so the
-address you allowlist is a property of your own tunnel rather than of wherever
-we happen to be hosted, is
-[#353](https://github.com/FullmetalBober/Indexterity/issues/353); a relay agent
-you run is [#272](https://github.com/FullmetalBober/Indexterity/issues/272).
-Neither has shipped.
+**Paste the WireGuard config that network already uses.** Settings → VPN
+tunnels takes a whole `wg0.conf`, the file your VPN admin exports. Indexterity
+terminates the peering itself, in its own process, in userspace: no agent to
+install, no container to run, no privileges to grant on your side. Then pick
+that tunnel on the connect form and the cluster connects like any other.
 
-**Self-hosted, this already works, and it is configuration rather than a
-feature.** Run a WireGuard client as a sidecar container in the api pod. A
-sidecar shares the pod's network namespace, so the route it creates is the
-route the api dials through — the application does not know a tunnel exists,
-and the three drivers keep talking to a real server over a real socket.
+```
+[Interface]                    ← our side of the peering
+PrivateKey = ...               ← encrypted before it is stored, never shown again
+Address    = 10.9.0.2/32
+DNS        = 10.9.0.1          ← who resolves names INSIDE the tunnel
 
-The recipe, with values, is in the chart's README under
-[Reaching a database over a VPN](https://github.com/FullmetalBober/Indexterity/blob/dev/deploy/helm/indexterity/README.md#reaching-a-database-over-a-vpn).
-Four things about it are worth stating here, because each is a place people get
-it wrong:
+[Peer]                         ← your gateway
+PublicKey  = ...
+Endpoint   = vpn.example.com:51820
+AllowedIPs = 10.0.0.0/8        ← what this tunnel is allowed to reach
+```
 
-**Set `ALLOW_PRIVATE_CLUSTER_TARGETS=true` as well.** A cluster behind a VPN is
-an RFC1918 address by definition, and the network guard
-([Architecture §10.2](Architecture#102-the-control-plane-dials-customer-hosts--ssrf-and-the-front-door))
-refuses those by default. The tunnel will come up and every cluster behind it
-will still be refused until you say so. `helm install` now points this out when
-it sees the one and not the other. It is safe here only because sign-up is
-invite-only — on an install strangers can register on, that flag hands them the
-same reach into your network.
+**Pick the tunnel when you connect, not afterwards.** The connect form checks
+what your credentials can do before storing anything, and that check dials your
+database — so it has to go through the tunnel too. There is a *How to reach it*
+picker above the certificate boxes; it only appears once you have registered a
+tunnel.
 
-**Point the pod's DNS at a resolver behind the tunnel.** A private replica set's
-member names mean something only on your side of it. Without `dnsConfig` the pod
-cannot look up the hosts the connection string names, and the failure arrives as
-"unreachable", which reads like a firewall problem and sends you looking in the
-wrong place.
+**`AllowedIPs` is a limit, not a hint.** It is what your peer agreed to carry,
+so it is what Indexterity will dial and nothing else. A connection string
+pointing outside it is refused with that reason rather than timing out, because
+a timeout is indistinguishable from a database that is merely down.
 
-**Keep the privilege in the sidecar.** WireGuard needs `NET_ADMIN` — and
-`/dev/net/tun` too, but only when the image falls back to userspace WireGuard
-because the node has no `wireguard` module; kernel WireGuard needs the
-capability and nothing else. The api container needs neither, and the chart's
-defaults drop every capability and run it as non-root. Putting the tunnel in
-its own container is what lets both be true at once, and it is verified rather
-than assumed: an app container with `cap-drop ALL`, a non-root user and no
-device mount reaches a mongod bound to an address that exists only inside the
-tunnel the sidecar built.
+**Give the tunnel a `DNS` line if you address hosts by name.** A private replica
+set's member names mean something only on your side of it. Without a resolver
+in the config, Indexterity cannot look them up — the tunnels screen says so, and
+the failure otherwise arrives as "unreachable", which reads like a firewall
+problem and sends you looking in the wrong place.
 
-**TLS is still required, and the metadata endpoint is still refused.** The
-tunnel carries ciphertext and adds a second layer rather than replacing the
-first, so a cluster reached through it still needs a certificate Indexterity can
-validate. `169.254.169.254` and the other never-a-database ranges stay blocked
-whatever route exists to them — a peer whose `AllowedIPs` covers them is a
-misconfiguration.
+**A tunnel that is down is a condition of the tunnel.** The tunnels screen shows
+each one as Up, Connecting, Down, or Idle — Idle simply meaning nothing has
+needed it since the server started, which is the normal state of a healthy new
+one. A cluster behind a down tunnel is unreachable, not broken, and both screens
+say so rather than blaming the database.
 
-One thing a tunnel does **not** buy, on any install: your credentials still
-leave your network. The connection string is stored by Indexterity and opened by
-Indexterity. A tunnel changes which addresses are reachable, not where the
-secret lives — only an agent that runs the queries inside your network would
-change that, and that is #272 rather than this.
+**What it does not change.** TLS is still required: the tunnel carries
+ciphertext and adds a second layer rather than replacing the first, so a cluster
+reached through it still needs a certificate Indexterity can validate. Cloud
+metadata and the other never-a-database ranges stay refused whatever route
+exists to them — a peer whose `AllowedIPs` covers `169.254.169.254` is a
+misconfiguration. And your credentials still leave your network: the connection
+string is stored by Indexterity and opened by Indexterity. A tunnel changes
+which addresses are reachable, not where the secret lives. Only an agent that
+runs the queries inside your network would change that, and that is
+[#272](https://github.com/FullmetalBober/Indexterity/issues/272).
+
+### Self-hosted: routing at the node instead
+
+If you run Indexterity yourself and would rather your own network stack carry
+the tunnel, you can skip all of the above: run a WireGuard client as a sidecar
+in the api pod and set `ALLOW_PRIVATE_CLUSTER_TARGETS=true`. The route it
+creates is one the api dials through, with no tunnel registered in the product
+at all. The recipe, with values, is in the chart's
+[README](https://github.com/FullmetalBober/Indexterity/blob/main/deploy/helm/indexterity/README.md#reaching-a-database-over-a-vpn).
+
+That flag is global, which is why it is a self-hosted answer and not the hosted
+one: on a shared install it would let every tenant aim a connection string at
+the operator's own private network. A registered tunnel is scoped to the
+clusters that use it instead.
 
 ## 6. Replica sets — which members get read
 
