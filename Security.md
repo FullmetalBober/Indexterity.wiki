@@ -63,9 +63,12 @@ and a green build that checked nothing.
 Three things stand between that and a false pass, and all three run on every
 invocation:
 
-- **The script is TypeScript, and `npm run typecheck` reads it.** Until #136 the
-  repo's scripts were the only source files no check read at all. Renaming
-  `via.url` to `via.uri` is now a compile error rather than a silent empty list.
+- **The script is TypeScript, and `npm run typecheck` reads it.** Until #136 no
+  check read the repo's scripts at all — and they were not the last such files: the
+  audit that followed found the apps' own config files, the whole e2e suite and a
+  test whose extension hid it from the compiler in the same state. Every TypeScript
+  file in the tree now belongs to a project that checks it, editors included.
+  Renaming `via.url` to `via.uri` is a compile error rather than a silent empty list.
 - **Both parses are held to a fixture.** The reachability walk and the report
   parse are pure functions, run against a synthetic lockfile carrying one instance
   of every shape they must understand — a workspace link, a nested
