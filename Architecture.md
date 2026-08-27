@@ -4004,7 +4004,9 @@ checks. The tag-versus-tree assertion cannot see it, and neither can CI.
   - The web app hydrates without mismatches. Anything the server cannot compute
     the way the reader will see it — their clock, their timezone — is gated
     behind `useMounted()` (`apps/web/src/lib/hydration.ts`) so both sides of
-    hydration render identical markup.
+    hydration render identical markup. A timestamp does not thread that gate by
+    hand: `<LocalTime>` (`apps/web/src/lib/local-time.tsx`) owns it, because the
+    failure mode is forgetting the gate rather than formatting the date.
   - Builds emit no warnings; a framework asking for a config value (nitro's
     `compatibilityDate`) gets one.
   - **A warning only a human can see is not a rule.** The canonical-Tailwind-class
