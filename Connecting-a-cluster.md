@@ -544,11 +544,10 @@ terminates the peering itself, in userspace: no agent to install, no container t
 run, no privileges to grant on your side. Then pick that tunnel on the connect
 form and the cluster connects like any other.
 
-Which code moves those packets is an operator's choice and not yours — the
-original is Indexterity's own WireGuard implementation, and the one this install
-may be running instead is wireguard-go with gvisor's network stack, the same
-pairing Tailscale's userspace mode uses. Nothing above or below changes with it:
-the same file, the same `AllowedIPs` rules, the same screen.
+What moves those packets is wireguard-go with gvisor's network stack — the same
+pairing Tailscale's userspace mode uses — in a process of its own per tunnel.
+That is a detail you never touch, and it is here only so nobody has to guess:
+your peer is talking to a standard WireGuard implementation.
 
 ```
 [Interface]                    ← our side of the peering

@@ -138,13 +138,17 @@ socket to a real server and still speak the same interface.
 
 An owner pastes the `wg0.conf` their network already uses and the control plane
 terminates that peering **in userspace**, needing no capability and no agent on
-the customer's side. Two implementations answer that description and
-`TUNNEL_RUNTIME` picks between them (D111): the original is our own WireGuard
-over an in-process TCP/IP stack (D110, `apps/api/src/tunnel/`), and the
-replacement is a small Go binary the api spawns per peering — wireguard-go for
-the protocol, gvisor's netstack for IP and TCP (`apps/tunnel/`). One process per
-tunnel, so overlapping tenant ranges stay separate by isolation rather than by
-instancing, and still no `NET_ADMIN` and no `/dev/net/tun`.
+the customer's side: a small Go binary the api spawns per peering, wireguard-go
+for the protocol and gvisor's netstack for IP and TCP (`apps/tunnel/`, D111). One
+process per tunnel, so two tenants on overlapping RFC1918 ranges stay separate by
+isolation rather than by instancing, and still no `NET_ADMIN` and no
+`/dev/net/tun`.
+
+D110 shipped that runtime in TypeScript over lwIP-in-WASM first, and the reasoning
+in it still holds for everything except who writes the protocol: the crypto was
+never ours, and now the handshake and the TCP stack are not either. That
+implementation is deleted rather than kept behind a flag — a dormant second one
+keeps the maintenance burden the replacement existed to remove.
 
 The binary deliberately holds **no policy**. Every CONNECT it is asked to make —
 including one whose host is already an address — is referred back to the api,
