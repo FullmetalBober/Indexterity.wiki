@@ -192,6 +192,17 @@ notification and `pool_mode=session` delivers it. A pooler buys this app nothing
 either way — it holds about 20 connections at its defaults
 ([D89](https://github.com/FullmetalBober/Indexterity/blob/dev/docs/decisions.md)).
 
+**`TUNNEL_RUNTIME` picks which implementation carries a registered VPN
+peering** — `node` for the userspace stack inside the api, `binary` for the Go
+process it spawns per tunnel (wireguard-go and gvisor's netstack). Both need no
+capability and no `/dev/net/tun`, so this is not a privilege decision; it is
+which of two implementations moves the packets, and both answer the same api and
+are proven by the same integration suite. It defaults to `node`. The image
+carries the binary at `/app/apps/tunnel/dist/indexterity-tunnel`, and
+`TUNNEL_BINARY` is there for a deployment that puts it somewhere else — a wrong
+path fails as "this tunnel could not be brought up", per tunnel, rather than as a
+boot failure, because a tunnel nobody has used yet cannot be checked at boot.
+
 The dashboard server has its own, built on `@t3-oss/env-core`
 (`apps/web/src/lib/env.ts`), where the interesting part is the split: every
 variable is a **server** one, so reading one in the browser throws rather than

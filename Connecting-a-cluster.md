@@ -540,9 +540,15 @@ string fixes that.
 
 **Paste the WireGuard config that network already uses.** Settings → VPN
 tunnels takes a whole `wg0.conf`, the file your VPN admin exports. Indexterity
-terminates the peering itself, in its own process, in userspace: no agent to
-install, no container to run, no privileges to grant on your side. Then pick
-that tunnel on the connect form and the cluster connects like any other.
+terminates the peering itself, in userspace: no agent to install, no container to
+run, no privileges to grant on your side. Then pick that tunnel on the connect
+form and the cluster connects like any other.
+
+Which code moves those packets is an operator's choice and not yours — the
+original is Indexterity's own WireGuard implementation, and the one this install
+may be running instead is wireguard-go with gvisor's network stack, the same
+pairing Tailscale's userspace mode uses. Nothing above or below changes with it:
+the same file, the same `AllowedIPs` rules, the same screen.
 
 ```
 [Interface]                    ← our side of the peering

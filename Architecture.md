@@ -137,9 +137,22 @@ tunnel changes the route without changing the mode: the adapters still open a
 socket to a real server and still speak the same interface.
 
 An owner pastes the `wg0.conf` their network already uses and the control plane
-terminates that peering **in its own process** — userspace WireGuard over an
-in-process TCP/IP stack, needing no capability and no agent on the customer's
-side (D110, `apps/api/src/tunnel/`). `clusters.tunnel_id` says which peering
+terminates that peering **in userspace**, needing no capability and no agent on
+the customer's side. Two implementations answer that description and
+`TUNNEL_RUNTIME` picks between them (D111): the original is our own WireGuard
+over an in-process TCP/IP stack (D110, `apps/api/src/tunnel/`), and the
+replacement is a small Go binary the api spawns per peering — wireguard-go for
+the protocol, gvisor's netstack for IP and TCP (`apps/tunnel/`). One process per
+tunnel, so overlapping tenant ranges stay separate by isolation rather than by
+instancing, and still no `NET_ADMIN` and no `/dev/net/tun`.
+
+The binary deliberately holds **no policy**. Every CONNECT it is asked to make —
+including one whose host is already an address — is referred back to the api,
+which resolves through that tunnel and applies the same
+`assertDialableThroughTunnel` the direct path applies. Two pipe round trips per
+connection, none per packet, and one implementation of the rule rather than a
+second copy of a security table in a second language. Silence from the api is a
+refusal, never an allowance. `clusters.tunnel_id` says which peering
 reaches a cluster; null is the ordinary case. Each tunnel owns its own netstack,
 which is what makes two tenants on overlapping RFC1918 ranges a non-question
 rather than a routing conflict — and why a shared sidecar, which has one routing
