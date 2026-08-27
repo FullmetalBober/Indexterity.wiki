@@ -578,6 +578,18 @@ in the config, Indexterity cannot look them up — the tunnels screen says so, a
 the failure otherwise arrives as "unreachable", which reads like a firewall
 problem and sends you looking in the wrong place.
 
+**When something stops collection, the cluster says so.** A cluster nobody can
+reach used to show one thing: *last collected 7 days ago*. That is true and it is
+not enough — a paused schedule and a quiet cluster look identical to a cluster
+whose firewall changed, so the badge that needed you read like the two that did
+not. The cluster's heading now carries a red badge and a banner underneath it
+naming what happened, how long it has been happening, the failure in the
+driver's own words, and what to do about it. The wording distinguishes the cases
+that matter: we could not reach it, versus we declined to dial it because the
+stored string would connect in plaintext, versus your VPN gateway is not
+answering while the database itself may be fine. Your owners still get one email
+a day about it; this is what is there when they open the page a week later.
+
 **A tunnel that is down is a condition of the tunnel.** The tunnels screen shows
 each one as Up, Connecting, Down, or Idle — Idle simply meaning nothing has
 needed it since the server started, which is the normal state of a healthy new

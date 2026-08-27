@@ -893,7 +893,15 @@ wrong, because the counters it compares are **cumulative since mongod started**.
 - **Noise.** A cluster that stays unreachable fails collect every 6h forever;
   owner alerts are capped at one per cluster+task per day.
 - **Visibility.** `cluster.lastCollectedAt` feeds a staleness badge, so figures
-  from before a gap cannot read as current.
+  from before a gap cannot read as current — and since D112 the cluster row also
+  carries WHY the gap exists. Staleness alone was not enough: a paused schedule,
+  a cluster with nothing left to collect and a cluster nobody can reach all
+  produce the same badge, so the one that needs somebody read as the two that do
+  not. `runClusterTask` writes `blocked_reason`, `blocked_since` and
+  `blocked_detail` where it already records the outcome metric, clears them on any
+  pass that gets through, and the dashboard draws a destructive badge plus a
+  banner naming the reason, how long, the failure in its own words, and what to
+  do about it.
 
 ### 7.5 "Instant apply" for critical indexes — scoped
 
