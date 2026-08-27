@@ -579,6 +579,32 @@ needed it since the server started, which is the normal state of a healthy new
 one. A cluster behind a down tunnel is unreachable, not broken, and both screens
 say so rather than blaming the database.
 
+**Test it rather than believing it.** Registering a tunnel proves the file
+parses, and nothing more. A mistyped `PublicKey`, a gateway that moved, a UDP
+port a firewall drops and a peering your VPN admin revoked are all perfectly
+valid files, and all four fail identically at the first collect — as a timeout
+you would reasonably read as a problem with your database. Each row has a
+**Test**: it negotiates a handshake with your gateway there and then and tells
+you what came back. It forces a fresh handshake rather than reporting the
+current state, because a tunnel can sit on a session negotiated an hour ago
+against a gateway that has been switched off since — WireGuard has nothing to
+say about that until traffic needs a new key. Silence is the one answer with no
+cause to report: an endpoint that is not there, a dropped UDP port and a
+`PublicKey` your gateway does not recognise look identical from our side, so the
+message names the three rather than guessing between them.
+
+**Editing: rename freely, replace the config whole.** **Edit** on a row renames
+a tunnel — the name is only how the connect form refers to it — and takes a
+whole new `wg0.conf` when a key is rotated or a gateway moves. There is no
+partial edit of a stored config, and that is not an omission: the `PrivateKey`
+in it never comes back from the api, so there is nothing anyone could show you
+to amend. Leave the config box empty and only the name changes.
+
+Saving a new config **drops the live peering** rather than swapping it
+underneath. It comes back up on the next collect, or the moment you press Test,
+and clusters behind it are unreachable for that gap rather than dialling with a
+key that has just been rotated away — which is the failure that would be silent.
+
 **What it does not change.** TLS is still required: the tunnel carries
 ciphertext and adds a second layer rather than replacing the first, so a cluster
 reached through it still needs a certificate Indexterity can validate. Cloud
