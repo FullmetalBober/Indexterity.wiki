@@ -387,7 +387,8 @@ fat-fingered brute-force budget looked correct.
 Two audit tables, because they answer different questions and age differently:
 `actions` is per cluster and records every executed index operation immutably,
 `security_events` is per organization and records owner-level acts — sign-ins,
-role changes, credential rotations — with the actor resolved from the request.
+role changes, credential rotations, and the VPN peerings the control plane dials
+through — with the actor resolved from the request.
 better-auth's hooks carry no session, so the actor is resolved rather than
 assumed.
 

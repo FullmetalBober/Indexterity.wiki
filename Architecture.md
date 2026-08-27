@@ -2032,6 +2032,7 @@ question an incident actually asks.
 | authentication | `ACCOUNT_CREATED`, `SIGN_IN`, `SIGN_IN_FAILED`, `SIGN_OUT`, `SESSION_REVOKED` |
 | membership | `MEMBER_ROLE_CHANGED`, `MEMBER_REMOVED`, `MEMBER_LEFT`, `INVITE_CREATED`, `INVITE_ACCEPTED`, `ORG_CREATED`, `ORG_DELETED` |
 | a cluster's access | `CLUSTER_CONNECTED`, `CLUSTER_DISCONNECTED`, `CLUSTER_CREDENTIALS_ROTATED`, `CLUSTER_MODE_CHANGED` |
+| a VPN peering | `TUNNEL_REGISTERED`, `TUNNEL_UPDATED`, `TUNNEL_REMOVED` |
 
 Four choices in the schema, each one a question the issue asked to settle
 deliberately:
@@ -2046,7 +2047,12 @@ deliberately:
   org, cluster or account it named is gone. A trail that a deleted org takes with
   it answers nothing about the org that was deleted. `CLUSTER_DISCONNECTED` goes
   further and carries the cluster's id in its metadata, because by the time it is
-  written the row it would point at has been deleted.
+  written the row it would point at has been deleted. `TUNNEL_REMOVED` does the
+  same, and `TUNNEL_UPDATED` records both sides of a replaced `wg0.conf` —
+  gateway, `AllowedIPs`, `DNS` — because what a peering reached BEFORE is the
+  question, and the only copy of the answer was the config that was overwritten.
+  Never the config itself: it carries a `PrivateKey`, and this table is read by
+  people who are not meant to be able to bring the tunnel up.
 - **It does not age out** with the plan's window. The incident that needs these
   rows is usually older than the day it is noticed.
 - **IP and user agent are stored**, which is personal data and is no more of it
