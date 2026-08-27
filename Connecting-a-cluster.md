@@ -622,10 +622,18 @@ underneath. It comes back up on the next collect, or the moment you press Test,
 and clusters behind it are unreachable for that gap rather than dialling with a
 key that has just been rotated away — which is the failure that would be silent.
 
-**Every one of these acts is on the security trail.** Registering a tunnel,
+**An IPv6-only peering works.** A `wg0.conf` whose `[Interface] Address` is a v6
+address and whose `AllowedIPs` is a v6 prefix used to be refused with a message
+saying the network stack carried IPv4 only. That limit is gone, and it has been
+tested end to end against a real WireGuard peer rather than assumed — the tunnel
+comes up and a database inside it answers on its v6 address. The gateway's own
+`Endpoint` is a separate matter and may be either family.
+
+**Every one of these acts is on the security trail**, including pressing Test. Registering a tunnel,
 replacing its config and removing it each write a row naming who did it, the
 gateway involved and — for a replacement — what the peering reached before and
-after. The config itself is never recorded: it holds a private key, and the trail
+after. A test writes one too, with what came back: a gateway that has been asked
+six times and answered none of them is worth being able to see. The config itself is never recorded: it holds a private key, and the trail
 is read by people who are not meant to be able to bring the tunnel up.
 
 **What it does not change.** TLS is still required: the tunnel carries

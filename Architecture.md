@@ -2057,7 +2057,7 @@ question an incident actually asks.
 | authentication | `ACCOUNT_CREATED`, `SIGN_IN`, `SIGN_IN_FAILED`, `SIGN_OUT`, `SESSION_REVOKED` |
 | membership | `MEMBER_ROLE_CHANGED`, `MEMBER_REMOVED`, `MEMBER_LEFT`, `INVITE_CREATED`, `INVITE_ACCEPTED`, `ORG_CREATED`, `ORG_DELETED` |
 | a cluster's access | `CLUSTER_CONNECTED`, `CLUSTER_DISCONNECTED`, `CLUSTER_CREDENTIALS_ROTATED`, `CLUSTER_MODE_CHANGED` |
-| a VPN peering | `TUNNEL_REGISTERED`, `TUNNEL_UPDATED`, `TUNNEL_REMOVED` |
+| a VPN peering | `TUNNEL_REGISTERED`, `TUNNEL_UPDATED`, `TUNNEL_REMOVED`, `TUNNEL_TESTED` |
 
 Four choices in the schema, each one a question the issue asked to settle
 deliberately:
@@ -2073,7 +2073,12 @@ deliberately:
   it answers nothing about the org that was deleted. `CLUSTER_DISCONNECTED` goes
   further and carries the cluster's id in its metadata, because by the time it is
   written the row it would point at has been deleted. `TUNNEL_REMOVED` does the
-  same, and `TUNNEL_UPDATED` records both sides of a replaced `wg0.conf` —
+  same. `TUNNEL_TESTED` is the odd one in this table because it changes nothing —
+  it is here because it is the only act that reaches OUT, sending datagrams to a
+  customer's gateway on demand, and it records the VERDICT rather than the fact
+  of asking: a run of tests against a gateway that never answered is a story, and
+  "tested" alone is not. It is not marked severe; an owner checking their own
+  gateway is ordinary work. `TUNNEL_UPDATED` records both sides of a replaced `wg0.conf` —
   gateway, `AllowedIPs`, `DNS` — because what a peering reached BEFORE is the
   question, and the only copy of the answer was the config that was overwritten.
   Never the config itself: it carries a `PrivateKey`, and this table is read by
