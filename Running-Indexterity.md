@@ -201,6 +201,16 @@ somewhere else. A wrong path fails as "this tunnel could not be brought up", per
 tunnel, rather than as a boot failure — a tunnel nobody has used yet cannot be
 checked at boot.
 
+**`sslmode` in `DATABASE_URL` is node-postgres's, not libpq's**, and the two do
+not mean the same thing. `require` and `verify-ca` both mean FULL verification
+here — hostname included — and an absent `sslmode` means no TLS at all rather
+than opportunistic TLS. Node deprecated that aliasing and now warns on every
+connect, asking for the intent to be written down, so a production URL should say
+`sslmode=verify-full` outright. `require` still works and still verifies, but it
+warns each time and would silently become libpq's weaker meaning the day node
+changes its default. `uselibpqcompat=true&sslmode=require` is the opposite
+choice, spelled out — encrypt without checking who answered.
+
 The dashboard server has its own, built on `@t3-oss/env-core`
 (`apps/web/src/lib/env.ts`), where the interesting part is the split: every
 variable is a **server** one, so reading one in the browser throws rather than
