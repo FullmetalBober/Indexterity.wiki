@@ -906,14 +906,37 @@ this final re-check runs at the executor.
 An outage of days or weeks is the case where a safety gate is most likely to be
 wrong, because the counters it compares are **cumulative since mongod started**.
 
-- **Restart during the window.** `current.ops < baseline.ops` means the numbers
-  are from a different process lifetime. `evaluateRegression` returns
-  **UNOBSERVABLE** — never STABLE — and finalize **un-hides and re-proposes**
-  the drop instead of taking the one irreversible action on a window it never
-  saw. The same reading also releases an index that sat hidden through the
-  outage. On the create side the write watch re-baselines and restarts rather
-  than graduating unchecked, and graduation is only evaluated *after* a real
-  reading.
+- **Restart during the window.** The drop side no longer keeps a baseline of its
+  own. It reads `latency_samples` — the history `collect` already stores — where a
+  reset nulls the one window spanning it and leaves every other window standing,
+  so a restart costs the stretch it lands in rather than the whole observation.
+  `observedWindow` sums the windows that produced a reading and the drop waits on
+  that sum, not on elapsed wall clock: a cluster that restarts nightly fills its
+  30 days a little slower than the calendar rather than never.
+
+  It has to work this way round because the old gate could not be repaired.
+  `latencyRatio`'s denominator is `baseline.latencyMicros / baseline.ops`, the
+  collection's *lifetime* average before the hide, and the only record of it was
+  the counter the restart zeroed — re-baselining afterwards compares the hidden
+  period against the hidden period. Aborting was correct, and it never terminated:
+  a 30-day window on a nightly-restarting cluster always contains a restart, so
+  the drop was proposed, hidden, aborted and re-proposed indefinitely.
+
+  Four verdicts now, because "keep observing" and "nothing from before the hide to
+  compare with" are both *cannot tell* and neither may be spelled STABLE (§D19).
+  `OBSERVE_WALLCLOCK_MULTIPLE` bounds the wait at both ends: finalize un-hides
+  past it rather than leaving an index hidden for evidence that is not coming, and
+  `classify.ts` reads the same constant to decline PROPOSING a drop whose
+  collection's duty cycle says it would hit it — surfaced as the `unobservable`
+  suppression guard rather than as silence. What still decides whether a
+  measurement is owed is the row's own `baselineReadOps`, which `apply.ts` records
+  exactly when the index was really hidden; that reading is also the reference of
+  last resort, safe as a *rate* in a way it was not as a subtrahend.
+
+  On the create side the write watch still keeps its own baseline, re-baselines on
+  a reset and restarts, and graduation is only evaluated *after* a real reading —
+  which on a cluster that restarts oftener than the watch means a built index
+  never graduates and its superseded originals are never retired.
 - **No restart, just nobody watching.** The counters kept climbing, so the
   observation is still valid — the window merely lasted longer. Nothing special
   happens, which is correct.
