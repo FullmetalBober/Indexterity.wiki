@@ -138,11 +138,36 @@ socket to a real server and still speak the same interface.
 
 An owner pastes the `wg0.conf` their network already uses and the control plane
 terminates that peering **in userspace**, needing no capability and no agent on
-the customer's side: a small Go binary the api spawns per peering, wireguard-go
-for the protocol and gvisor's netstack for IP and TCP (`apps/tunnel/`, D111). One
-process per tunnel, so two tenants on overlapping RFC1918 ranges stay separate by
-isolation rather than by instancing, and still no `NET_ADMIN` and no
-`/dev/net/tun`.
+the customer's side: a small Go service beside the api, wireguard-go for the
+protocol and gvisor's netstack for IP and TCP (`apps/tunnel/`, D113 amending
+D111). Still no `NET_ADMIN` and no `/dev/net/tun`.
+
+It is a **service in the api's own network namespace** rather than a process the
+api spawns — one container in the all-in-one image, a sidecar in the api's pod,
+`network_mode: service:api` in compose — and the api finds it at
+`127.0.0.1:TUNNEL_PORT`, one variable both sides read. Loopback is the design and
+not a default: a customer's private key never crosses a network, the SOCKS5 proxy
+into their network is reachable from nowhere else, and there is consequently no
+shared secret to configure, because there is no listener a stranger could reach.
+An earlier revision addressed it by URL with a token and TLS; it worked and was
+strictly worse on all three counts, which is why the port replaced it.
+
+What that gives up is a process boundary: one process holds many devices, so two
+tenants on overlapping RFC1918 ranges stay separate by **stack** — each peering
+gets its own gvisor netstack — while every private key shares one address space
+and one crash drops every peering. Measured before choosing: 6.4 ms from spawn to
+a bound listener, ~16 MiB resident per idle peering. The process was never the
+expensive part; the handshake is, and that is an RTT to the customer's gateway
+either way.
+
+One control connection per peering, and **the connection is the peering's
+lifetime**: it closes, the device goes, and the next dial reconnects. TCP
+keepalive is load-bearing rather than hygiene — an api killed without a FIN used
+to close stdin and end the peering in the same instant.
+
+A deployment with no tunnel service configured is a **supported state**: the api
+reports the feature as unavailable and the dashboard says so, rather than offering
+a form whose every submission fails at the last step.
 
 D110 shipped that runtime in TypeScript over lwIP-in-WASM first, and the reasoning
 in it still holds for everything except who writes the protocol: the crypto was

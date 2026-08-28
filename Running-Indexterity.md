@@ -192,14 +192,27 @@ notification and `pool_mode=session` delivers it. A pooler buys this app nothing
 either way — it holds about 20 connections at its defaults
 ([D89](https://github.com/FullmetalBober/Indexterity/blob/dev/docs/decisions.md)).
 
-**A registered VPN peering is carried by a binary the api spawns**, one process
-per tunnel (wireguard-go and gvisor's netstack). It needs no capability and no
-`/dev/net/tun`, so it changes nothing about what the pod is allowed to do. The
-image carries it at `/app/apps/tunnel/dist/indexterity-tunnel` and there is
-nothing to configure; `TUNNEL_BINARY` exists only for a deployment that puts it
-somewhere else. A wrong path fails as "this tunnel could not be brought up", per
-tunnel, rather than as a boot failure — a tunnel nobody has used yet cannot be
-checked at boot.
+**A registered VPN peering is carried by a service beside the api**
+(wireguard-go and gvisor's netstack, `apps/tunnel`). It needs no capability and no
+`/dev/net/tun`, so it changes nothing about what the pod is allowed to do — it
+runs under the same `drop: ALL` and nonroot the app container does, with a
+read-only root filesystem, from a `scratch` image holding one static binary.
+
+**`TUNNEL_PORT` is the whole of the configuration**, and the same variable turns
+on both halves: the api looks for the service on that loopback port, and the
+service binds it. Unset means the VPN feature is **off** — the api says so and the
+dashboard shows it as unavailable, which is a supported state rather than a
+missing setting. There is no host and no secret because the service is always in
+the api's own network namespace, so the peering's private key never crosses a
+network.
+
+Where that container comes from depends on the deployment: the all-in-one image's
+supervisor starts it when `TUNNEL_PORT` is set, the chart adds it as a sidecar
+when `tunnel.enabled` is on, and docker-compose runs it with
+`network_mode: service:api`. **On with no container in the pod** is the one
+misconfiguration to watch: every tunnel open then fails against a port nothing is
+listening on, per tunnel rather than as a boot failure — a tunnel nobody has used
+yet cannot be checked at boot.
 
 **`sslmode` in `DATABASE_URL` is node-postgres's, not libpq's**, and the two do
 not mean the same thing. `require` and `verify-ca` both mean FULL verification

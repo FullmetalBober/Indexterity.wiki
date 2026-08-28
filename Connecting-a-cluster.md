@@ -545,9 +545,15 @@ run, no privileges to grant on your side. Then pick that tunnel on the connect
 form and the cluster connects like any other.
 
 What moves those packets is wireguard-go with gvisor's network stack — the same
-pairing Tailscale's userspace mode uses — in a process of its own per tunnel.
-That is a detail you never touch, and it is here only so nobody has to guess:
-your peer is talking to a standard WireGuard implementation.
+pairing Tailscale's userspace mode uses — in a service that runs beside the
+control plane and nowhere else. That is a detail you never touch, and it is here
+only so nobody has to guess: your peer is talking to a standard WireGuard
+implementation.
+
+**If Settings → VPN tunnels says the feature is turned off**, this deployment has
+no tunnel service running and no peering can be brought up. On a self-hosted
+install that is one setting away; on a hosted one it is worth asking about rather
+than working around.
 
 ```
 [Interface]                    ← our side of the peering
