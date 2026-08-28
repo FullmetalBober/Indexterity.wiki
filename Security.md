@@ -407,4 +407,4 @@ error report names a bad secret variable without printing what was in it.
 - **Subresource integrity.** Every asset is same-origin and content-hashed; SRI
   would add a hash to a URL that already is one.
 - **A bug bounty.** Report anything you find to
-  [hello@alivlad.com](mailto:hello@alivlad.com?subject=Indexterity%20security).
+  [hello@indexterity.alivlad.com](mailto:hello@indexterity.alivlad.com?subject=Indexterity%20security).
