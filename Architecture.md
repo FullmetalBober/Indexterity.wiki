@@ -3111,7 +3111,16 @@ case — 200 collections × 90 days of hourly readings, 4,000 indexes each with 
 proposal — `getLatencySeries` shipped **30.9 MB in 4.2 s** to draw four
 collections, `listRecommendations` 1.86 MB, `getCollections` 55 KB. So the series
 takes a 30-day window plus a top-N by evidence, with `totalCollections` beside
-them (the before/after summary still reads the full plan window); the
+them (the before/after summary still reads the full plan window). That top-N is
+ranked **once per metric and unioned**, which is the correction #85 needed a third
+time: every collection is read on the same cadence, so all of them carry the same
+point count, a single ranking is a total tie, and the slice fell to postgres's row
+order. On a live cluster that handed the write chart eight collections nobody
+writes to, and it reported the cut's blind spot as an absence of writes — the very
+sentence `latency-series.ts` had been split out to stop it saying, from one layer
+below where the choice was actually made. Half the cap per metric so the payload
+does not double, ranked on *drawable* points rather than readings, tie-broken on
+namespace so the same cluster charts the same collections every load. The
 recommendations read returns the 500 highest-scoring — ordered in SQL, because a
 cap without an order is a random sample — plus a `total` the table prints as
 "showing the 500 highest-scoring of 4,000". That number is load-bearing: the
