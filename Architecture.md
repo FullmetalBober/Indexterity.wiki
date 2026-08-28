@@ -343,32 +343,43 @@ it is **per-member**. Consequences the engine must handle:
   A stored row is an *interval* rather than an instant (§11.2): the counter held
   this value from `capturedAt` to `lastSeenAt`, so the deltas are taken across the
   gaps between rows, never inside one.
-- **Detect restarts.** *Implemented* (`countersRestartedDuring`): every snapshot
-  persists each member's `accesses.since` — the moment that member's counter
-  started — so classification can see a reset rather than infer one. A window is
-  distrusted when `since` advances for any member across it, or when the newest
-  counters are younger than the window itself (they cannot account for a period
-  they did not exist for). Either way no usage-based finding is made. Snapshots
-  written before the field existed carry none and are skipped, so the check
-  never invents evidence.
+- **Detect restarts.** *Implemented* (`counterEpochs`): every snapshot persists
+  each member's `accesses.since` — the moment that member's counter started — so
+  classification can see a reset rather than infer one. A reset is noticed when
+  `since` advances for any member, or when a member's cumulative ops go backwards
+  (which is the only way to catch a SQL Server index rebuild, §7.9). Snapshots
+  written before the field existed carry none and are skipped, so the check never
+  invents evidence.
 
-  Refusing the whole window looks heavy-handed once usage is read as a
-  *difference* (§6.3) — a reset is then a boundary rather than a corruption, so
-  the stretch after it is still accountable. It was measured rather than argued
-  (D96), and the answer was to leave it alone: on real retained history every
-  index the reset check refuses is refused again by the warm-up and
-  minimum-collects checks the moment you judge only the post-reset stretch,
-  because a reset recent enough to matter leaves a tail far too short to judge.
-  Relaxing it buys findings only on a cluster whose counters last reset longer
-  ago than the warm-up, and it would cost accuracy on periodic workloads, whose
-  cadence a truncated history cannot see — an index that a full history would
-  call `PERIODIC_DEAD` reads as `FLAT_ZERO`, which scores *higher*.
+  A reset **ends one counter epoch and opens the next** rather than voiding the
+  history. `trustedWatchMs` sums the epoch spans and the warm-up is judged against
+  that sum — the same number as the plain first-to-last span on a cluster that
+  never restarted. The blind window between epochs, from our last reading to the
+  restart instant, needs no rule of its own: it is a sub-interval of the gap to the
+  next run, so anything long enough to matter trips the `gap-between-runs` check
+  first. An epoch also begins at the *later* of when we started reading it and when
+  its counters started, which is the old `counters-younger-than-span` rule kept as
+  a clamp — a boundary is only visible between two snapshots, so a cluster whose
+  first collect landed after a restart would otherwise look unbroken.
 
-  What D96 left open, and #277 closed, is that the refusal was **invisible to the
-  person it affects**. On a cluster that restarts oftener than the warm-up the
-  reset is always inside the retained window, so the gate refuses every eligible
-  index indefinitely and the dashboard showed an empty recommendations list —
-  indistinguishable from "your indexes are all fine". Each pass now writes an
+  It used to refuse the whole history instead, and D96 measured whether that was
+  too strict and answered no. **That answer was about a different relaxation** —
+  replaying the gate against *only the stretch since the last reset*, which found
+  post-reset tails of 0.16 days against a 7-day warm-up. Truncation buys nothing,
+  and the tail arithmetic proving it is exactly the reason not to truncate: the
+  epochs *before* the reset are just as accountable to a differenced series.
+  Measured on a cluster restarting nightly, the old rule discarded 74.9 hours of
+  observation to avoid 1.6 hours of blindness — and being nightly, would have gone
+  on discarding it forever. D96's other objection is also about truncation: a
+  truncated history cannot see a cadence, so `PERIODIC_DEAD` (35) would read as
+  `FLAT_ZERO` (50), more confident on less. Nothing is truncated here —
+  `classifyUsage` still reads `usageSeries` over the whole history, and only the
+  trust gate counts epochs.
+
+  What D96 left open, and #277 closed, is that a refusal is **invisible to the
+  person it affects**. A cluster short of trustworthy history gets an empty
+  recommendations list, indistinguishable from "your indexes are all fine". Each
+  pass now writes an
   `analysis_notes` row for the cluster with how many indexes it considered, how
   many it trusted, and the count per refusal, and the dashboard names the
   dominant reason above the proposals. `PAUSED` means *nothing* cleared the gate:
