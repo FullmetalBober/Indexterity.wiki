@@ -933,10 +933,33 @@ wrong, because the counters it compares are **cumulative since mongod started**.
   exactly when the index was really hidden; that reading is also the reference of
   last resort, safe as a *rate* in a way it was not as a subtrahend.
 
-  On the create side the write watch still keeps its own baseline, re-baselines on
-  a reset and restarts, and graduation is only evaluated *after* a real reading —
-  which on a cluster that restarts oftener than the watch means a built index
-  never graduates and its superseded originals are never retired.
+  The create side works the same way, over `write_ops` instead — `observedWindow`
+  takes the metric as a parameter. It used to reset `built_at` to *now* on a
+  restart, so on a cluster restarting oftener than the window a built index never
+  graduated: nothing was executed wrongly, but `retireSuperseded` (its only call
+  site is the graduation branch), the cumulative check, and the release from the
+  `watched` guard all hang off that event, so a correct finding was never made and
+  the index went on suppressing its own.
+
+  **What "give up" means differs between the two, and that asymmetry is the
+  design.** The drop side has something to undo, so past the cap it un-hides and
+  re-proposes. A built index does not — it is serving traffic either way — so its
+  watch *concludes* on whatever it managed to measure and records that it was cut
+  short. Leaving it open is the worse option: it withholds the retirement on a
+  collection quiet enough that nothing was going to be measured anyway. A
+  `REGRESSED` reading still rolls the index back at any point.
+
+  One subtlety both sides share: a window is excluded only when a **reset** ate
+  it, never for being quiet. Quiet time is time we watched during which nothing
+  could have been hurt, and `minWindowOps` gates the *ratio* rather than the
+  observation count. Filtering it out of the count instead made a collection
+  nobody queries accumulate nothing, never fill its window, and get un-hidden and
+  re-proposed — the same non-terminating cycle, reached from the quiet side.
+
+  Still on the old mechanism: `judgeCumulative` (#282) differences a stored
+  baseline across a whole run of builds and answers UNOBSERVABLE over a reset, so
+  on a fast-restarting cluster the collection-level reading stays silent. It only
+  ever reports, so the residual is non-destructive.
 - **No restart, just nobody watching.** The counters kept climbing, so the
   observation is still valid — the window merely lasted longer. Nothing special
   happens, which is correct.
