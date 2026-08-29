@@ -92,15 +92,28 @@ Migration installs **two** schemas
 api serves, because a request that queues a job would otherwise race a schema
 that is not there yet.
 
-**Four test layers**, currently 870 api unit, 452 web unit, 134 integration and
-34 end-to-end.
+**Four test layers**, currently 1,261 api unit, 548 web unit, 205 integration
+and 41 end-to-end.
 
 | layer | what it needs | what only it catches |
 |---|---|---|
 | `npm run test` | nothing | the pure decision engine; components in jsdom with the api client mocked at `~/lib/api` |
 | `npm run test:int -w @repo/api` | migrated postgres + a mongod | CI runs it against **6.0, 7.0 and 8.x** — the three take different paths through the workload collector |
-| `npm run test:e2e` | both apps built | a real browser all the way to postgres and mongo, with **no proxy in front**, so the passthrough is the path under test |
+| `npm run test:e2e` | both apps built | a real browser all the way to postgres and mongo, with **no proxy in front**, so the passthrough is the path under test. Two projects: `chromium` for the suite, and `touch` (a Pixel 7) for two specs that are only meaningful without a pointer |
 | `deploy/kind-test.sh` | Kind | the chart actually installing, `helm test`, sign-up over cluster DNS; fails if any pod logged a warning. `TOPOLOGY=` runs the same assertions against each packaging, which is what holds them to being blind to it |
+
+**Preloading will tell you a loading change is fine when it is not.**
+`defaultPreload: "intent"` runs a route's loader 200ms after the pointer settles
+on a link, so on a development machine a click usually lands on data that is
+already there — which is how a loader that blocked navigation for the length of
+its reads survived as long as it did (D117). A tap is faster still: `Link` sends
+hover and keyboard focus through one delayed timer and `onTouchStart` straight to
+`doPreload()`, with no delay at all.
+
+So **do not judge a loader change by clicking it**. Either watch it with the read
+held open (`page.route` with a timeout, as `navigation.spec.ts` and
+`touch.spec.ts` do), or throttle the network in devtools. The measurements behind
+this are in #401.
 
 The top ones are not decoration. The e2e suite found the api's session cookie
 being percent-encoded a second time on its way through the web server — both

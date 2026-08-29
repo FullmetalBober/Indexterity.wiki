@@ -2525,7 +2525,7 @@ state, the org switcher, sign out, and the nav rail.
 | `/app/clusters/new` | connecting a cluster, and its cluster quota | none — the quota reads the `org` the layout already warmed |
 | `/app/clusters/$clusterId` (layout) | the cluster's heading, its tabs, and its live-event subscription | `clusters`, to refuse an id this org does not own |
 | `/app/clusters/$clusterId` (index) | ROI, the index-footprint trend (§8.1), recommendations, parked indexes (§7.3.1), latency charts, node roster, per-collection footprint, activity | nine per-cluster keys |
-| `/app/clusters/$clusterId/settings` | name, policy, mode, credential rotation, disconnect | `policy` — the cluster's own row came with the layout |
+| `/app/clusters/$clusterId/settings` | name, policy, mode, credential rotation, disconnect | `policy` + `databases` — the cluster's own row came with the layout |
 | `/app/settings` (layout) | the heading and three tabs | none |
 | `/app/settings` (index) | this org: name, plan, members, roles, invites, leave, delete | none — reads the `org` the layout warmed |
 | `/app/settings/organizations` | the orgs you belong to, invitations addressed to you, and starting another | none — reads `orgs` + `my-invites` |
@@ -2706,6 +2706,26 @@ All of these are load-bearing:
 - **`useQuery`, not `useSuspenseQuery`.** Sign out and the settings link *unmount*
   a cluster page, and a suspending child lets React hold the previous tree — a
   signed-out user kept looking at the signed-in dashboard.
+- **A loader WARMS; it does not make the reader wait.** The router keeps the
+  previous page mounted until a loader resolves, so an awaited warm is a click
+  with no visible answer for the length of the reads — worst on the settings tab,
+  whose `databases` read dials the customer's cluster. And it made the per-panel
+  skeletons unreachable: awaiting fills the cache before the component mounts, so
+  `pending` was never true on arrival and every outline written for that wait was
+  dead code. The browser therefore fires the warms and returns; **the server still
+  awaits**, because its render is the payload. This is the other half of the
+  `useQuery` rule above — both exist so that a page arrives and its panels resolve
+  independently, rather than the whole route waiting on its slowest read.
+- **The pending state does not exist without a pending component.** router-core
+  arms its timeout only when a `pendingComponent` or `defaultPendingComponent` is
+  set, so `defaultPendingMs` is inert on its own — for a long time nothing here
+  set either, and a blocking loader showed the page the reader was leaving for as
+  long as it took. `getRouter()` sets one, and it is only for the loaders that
+  still block on purpose: `/app` and the cluster layout read to decide *where* the
+  reader goes, and a page rendered before that decision is one nobody asked for.
+  It runs at 300ms rather than the framework's 1000 — under about that a
+  navigation reads as instant, and `defaultPendingMinMs` (500) holds the outline
+  once shown whether or not the data beat it.
 - **`staleTime` is 30s**, and the reason is narrow: it is the only setting that
   decides whether mounting refetches, and mounting is what happens right after
   hydration. At `0` every page load re-fetched everything the server had just
