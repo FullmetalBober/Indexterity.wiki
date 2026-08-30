@@ -979,11 +979,32 @@ wrong, because the counters it compares are **cumulative since mongod started**.
   carries WHY the gap exists. Staleness alone was not enough: a paused schedule,
   a cluster with nothing left to collect and a cluster nobody can reach all
   produce the same badge, so the one that needs somebody read as the two that do
-  not. `runClusterTask` writes `blocked_reason`, `blocked_since` and
-  `blocked_detail` where it already records the outcome metric, clears them on any
-  pass that gets through, and the dashboard draws a destructive badge plus a
-  banner naming the reason, how long, the failure in its own words, and what to
-  do about it.
+  not. `runClusterTask` writes `blocked_reason`, `blocked_since`,
+  `blocked_detail` and `blocked_task` where it already records the outcome metric,
+  clears them on any pass that gets through, and the dashboard draws a destructive
+  badge plus a banner naming the reason, how long, the failure in its own words,
+  and what to do about it.
+
+  **A read-only pass also has a wall clock** (#407, D118). `CLUSTER_PASS_BUDGET_MS`
+  (default five minutes, matching the tick) bounds `collect`, `classify`,
+  `suggest` and `probe`; a pass that outruns it is abandoned under the
+  `TIMED_OUT` reason and retried on the next tick rather than immediately. It
+  frees the worker slot rather than cancelling the query — with
+  `WORKER_CONCURRENCY` at 1, a pass that cannot finish otherwise keeps the whole
+  fleet queued behind it, which is what it was found doing in production.
+  **`apply` and `finalize` are excluded on purpose**: they change indexes and
+  write rollback tokens, and a large build legitimately runs for tens of minutes,
+  so a build is never cut off this way.
+
+    **The pass is recorded because the banner used to guess it** (#408). Every
+  reason was worded as collection, which is harmless for the five dial failures —
+  they stop every pass alike — and wrong for `ERROR`, the one reason a pass lands
+  on when the dial worked and the pass did not. A `suggest` that could not finish
+  was reported to the owner as collection failing. `blocked_task` follows the
+  sentence rather than the clock: overwritten on every blocked pass, where
+  `blocked_since` is kept, because it answers *what is failing now* while the
+  timestamp answers *for how long*. Text and nullable, so a pass a newer worker
+  names renders as itself and a block predating the column still draws.
 
 ### 7.5 "Instant apply" for critical indexes — scoped
 
