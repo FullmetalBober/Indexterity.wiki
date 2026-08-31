@@ -4158,8 +4158,41 @@ checks. The tag-versus-tree assertion cannot see it, and neither can CI.
 
 ## 16. Engineering standards
 
-- No `any`, no `as` overrides, no linter-ignore comments. Strict TypeScript
-  everywhere; the contracts package enforces boundary types.
+- **No type assertion but `as const`, and the ban is enforced rather than asked
+  for.** `scripts/lint-assertions.ts` parses every `.ts`/`.tsx` under `apps`,
+  `packages` and `scripts` and fails `npm run lint` on any `AsExpression` that is
+  not a literal narrowing. It parses rather than greps, because text cannot tell
+  a type assertion from `select id::text as id` or from the word "as" in a
+  sentence, and the honest answer to "how many are left" has to be a number. The
+  allowlist is empty and has stayed empty. Generated files (`*.gen.ts`) are
+  skipped: TanStack rewrites `routeTree.gen.ts` on every build, and a rule nobody
+  can obey is a rule people learn to disable.
+
+  The argument is a result, not a principle. The repo carried 37 double
+  assertions and 30 test fakes; none survived contact with an alternative, and
+  the reason is that **a cast you cannot remove is usually a dependency that is
+  too wide**. `emitClusterEvent` took a whole `Database` to send one
+  `pg_notify`, so its test faked one and could only assert that `execute` had
+  been CALLED; against a one-method `EventNotifier` the test asserts the event
+  itself. That pattern repeated: `collectMssqlServerHealth` used 1 of a
+  connection's 22 members, the mssql executor 4, the roster's members 3.
+
+  What replaces one, in the order to try: delete it (the types may have caught
+  up, and `[]` is already assignable to `T[]`); declare and ASSIGN instead of
+  asserting; widen your own signature; `declare global` for something the runtime
+  really adds (`RequestInit.duplex`); declare an OVERLOAD when the body is
+  honestly `unknown -> unknown` and only the signature knows better (`scrub<T>`);
+  dispatch through a record keyed by the discriminant, so indexing it with the
+  type parameter proves what a ternary chain could not (`RouteScope<L>`); fix a
+  port to ONE row type rather than making its method generic; or name a narrow
+  interface so a test's object implements all of it. `messageOf`, `at` and
+  `present` exist for the common three — a caught value, an index, a nullable.
+  For a double that must satisfy a generic method, `Promise<never>` is a
+  `Promise<T[]>` for every T: a source whose query rejects is complete and
+  claims nothing.
+
+  Strict TypeScript everywhere; the contracts package enforces boundary types.
+  No linter-ignore comments.
 - Every dependency pinned to latest stable at scaffold time.
 - Comments stay short.
 - **Clean runtime.** The api and the web app must run with no errors and no
