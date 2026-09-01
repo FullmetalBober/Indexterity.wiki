@@ -973,7 +973,12 @@ wrong, because the counters it compares are **cumulative since mongod started**.
   (redundancy, unique-prefix) are unaffected. This also stops a brand-new
   cluster from proposing a drop for every index on its first collect.
 - **Noise.** A cluster that stays unreachable fails collect every 6h forever;
-  owner alerts are capped at one per cluster+task per day.
+  owner alerts are capped at one per cluster+task per day. The cap is a CLAIM
+  taken before the send, not a check (D86), so a send that reached nobody used to
+  spend the day's alert on a mail that never left the process. Since D121 a
+  failed send hands most of the window back — the stamp is moved to five minutes
+  from now — so an SMTP fault delays the alert rather than losing it, while the
+  claim itself stays taken and two ticks still cannot both mail.
 - **Visibility.** `cluster.lastCollectedAt` feeds a staleness badge, so figures
   from before a gap cannot read as current — and since D112 the cluster row also
   carries WHY the gap exists. Staleness alone was not enough: a paused schedule,
@@ -3582,7 +3587,9 @@ an idle api holds **no** postgres connection at all and issues no queries: a
 database which suspends on idle actually suspends, rather than merely being
 asked to. The alert cooldown lives in `worker_watermarks` rather than process
 memory for the same family of reasons — restarts and replicas cannot re-mail a
-cluster's owners on every tick of a bad day (D86).
+cluster's owners on every tick of a bad day (D86) — and the claim it writes is
+released back to a five-minute window when the mail it was taken for reached no
+transport at all (D121).
 
 **What makes this cheap is §14.5.** The dashboard server already answers `/api`
 by forwarding it, so one origin is a property of the app rather than of the
