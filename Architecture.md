@@ -1012,6 +1012,37 @@ wrong, because the counters it compares are **cumulative since mongod started**.
   only one that needed a boundary, because it is the only driver shared with the
   control plane.
 
+  **Every customer pool has an `'error'` listener, and each driver needed a
+  different one** (#420, #424, D122/D126). A pool is an EventEmitter and an
+  `'error'` with no listener is an uncaught exception, so this class of bug kills
+  the api process rather than one pass — and sessions are held for five idle
+  minutes (`jobs/connection-pool.ts`), which is most of the time a cluster is
+  connected at all. All three drivers were measured rather than assumed, and no
+  two agreed:
+
+  | driver | idle connection, server gone | request in flight, server gone | listener |
+  | --- | --- | --- | --- |
+  | `pg` | emits `'error'` on the pool — **crash** | client emits on itself | two: `pool.on('error')` and `pool.on('connect', …)` |
+  | `mssql` | emits nothing at all | late `socketError` into state `'Final'`, re-emitted on the pool — **crash** | one: `pool.on('error')` |
+  | `mongodb` | monitoring events only | rejects the operation | none needed |
+
+  The mssql one is the worst of the three to find by reading, and is why #424 was
+  filed rather than fixed on the guess that it matched `pg`: the query **rejects
+  cleanly** (`RequestError: socket hang up`, ECONNRESET) and then ~1ms later
+  tedious dispatches a late `socketError` into a connection already in its
+  terminal state, emits on the tedious `Connection`, and node-mssql re-emits that
+  on the pool. So the caller's error handling ran, looked correct, and the process
+  died anyway. Its two idle cases — server stopped under an idle pooled
+  connection, and `KILL <spid>` on one with the session verified gone from
+  `sys.dm_exec_sessions` afterwards — emitted **nothing**, so the second listener
+  `pg` needs has nothing here to attach to and is deliberately absent.
+  `mongodb` needs none at all: it reports transport faults as
+  `serverHeartbeatFailed` / `connectionPoolCleared` / `connectionClosed` and
+  surfaces them by rejecting the operation, never as a bare `'error'` on the
+  client. All three findings are written into the file that acts on them, and
+  `mssql/client.ts` splits `buildMssqlPool` out of `mssqlPool` for no reason
+  except that asserting a listener needs no server while `connect()` does.
+
   **A read-only pass also has a wall clock** (#407, D118). `CLUSTER_PASS_BUDGET_MS`
   (default five minutes, matching the tick) bounds `collect`, `classify`,
   `suggest` and `probe`; a pass that outruns it is abandoned under the
