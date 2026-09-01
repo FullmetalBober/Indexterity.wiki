@@ -990,6 +990,28 @@ wrong, because the counters it compares are **cumulative since mongod started**.
   badge plus a banner naming the reason, how long, the failure in its own words,
   and what to do about it.
 
+  **"Unreachable" is established at the boundary that dialled, not read off a
+  message** (#420, D122). The predicate used to match Node's socket-level codes
+  wherever they appeared — `ECONNRESET`, `ECONNREFUSED`, `ETIMEDOUT`,
+  `getaddrinfo` — and its own comment said why that was general: those codes are
+  Node's and apply to every driver. They apply to `pg`, which is what this process
+  talks to its OWN control plane with, and measured on postgres 17 a pool whose
+  server goes away re-raises a bare `Error: read ECONNRESET` from the next query.
+  A pass is postgres-heavy on both sides at once, so a control-plane blip mid-pass
+  was classified as the customer's cluster being unreachable: their cluster marked
+  `UNREACHABLE`, their owners mailed about a database answering fine, the day's
+  alert claim burned so a genuine outage the same day was silent — and our own
+  postgres fault silenced with it, because a handled skip is recorded as a queue
+  success and never reaches Sentry. Fleet-wide, too: one failover mails every
+  owner with a pass in flight. The broad patterns are now consulted only inside a
+  customer connection, where `postgres/connection.ts` wraps every dial and every
+  statement it makes into a typed `ClusterUnreachableError`; outside one, only
+  what a customer driver ALONE can produce counts — the mongo and tedious error
+  names, mongo's `Server selection timed out`, and the `querySrv`/`queryTxt`
+  markers of an SRV lookup, which node-pg never makes. The postgres adapter is the
+  only one that needed a boundary, because it is the only driver shared with the
+  control plane.
+
   **A read-only pass also has a wall clock** (#407, D118). `CLUSTER_PASS_BUDGET_MS`
   (default five minutes, matching the tick) bounds `collect`, `classify`,
   `suggest` and `probe`; a pass that outruns it is abandoned under the
@@ -3997,7 +4019,9 @@ counters in §15.2 already say how often jobs retry, and reporting each attempt
 turns one fault into five identical issues. A 429, a 413 and a 404 are the
 service working. So is an unreachable cluster, which is a handled condition
 (§7.4.1) the queue records as a *success*: paging on it would page us about a
-customer's firewall. This is why the SDK's `@SentryExceptionCaptured()` decorator
+customer's firewall. That invariant is also why misclassifying our OWN database's
+failure as a customer's was so expensive (D122): the one signal that the control
+plane had flapped was suppressed by being mistaken for somebody else's outage. This is why the SDK's `@SentryExceptionCaptured()` decorator
 is deliberately **not** used — its own filter stands down for `HttpException` and
 nothing else, so it would report every one of those as an unhandled fault.
 
