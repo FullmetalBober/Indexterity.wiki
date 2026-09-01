@@ -4191,6 +4191,79 @@ checks. The tag-versus-tree assertion cannot see it, and neither can CI.
   `Promise<T[]>` for every T: a source whose query rejects is complete and
   claims nothing.
 
+  Two shapes that are not an `as` at all, and are banned by the same script:
+
+  - **An overload signature is not checked against its implementation.**
+    Measured: `function f<T>(x: T): T[]` declared over a body returning a scalar
+    compiles. So an overload whose implementation returns `unknown` or `any` is
+    the same unchecked claim in different syntax — it passes the compiler, the
+    linter and every test. `scrub<T>` was written that way for exactly one
+    commit before this rule existed.
+  - **`JSON.parse` returns `any`, so ANNOTATING its result checks nothing.**
+    Four of these were here, two of them in the security gate, where an
+    unchecked `parsed.vulnerabilities` that npm had renamed would have been
+    `undefined` and passed every advisory through as "none found". Narrow it or
+    hand it to a schema; `unknown` is the one honest annotation.
+
+  **`@total-typescript/ts-reset`** (recommended set, one `reset.d.ts` per
+  package) replaces the standard-library types that hand back `any`, which is
+  what the two rules above can only chase after the fact — the lint script sees
+  `const x: T = JSON.parse(s)` but not `use(JSON.parse(s))`. Adding it found two
+  more of the same shape immediately: `Array.isArray` narrows to `any[]`, so
+
+  ```ts
+  if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) throw …;
+  return v;   // typechecked as string[] — on a runtime check the compiler never read
+  ```
+
+  **`@total-typescript/shoehorn` was considered and declined.** `fromPartial<T>`
+  returns its argument, so it checks the members you write and asserts the
+  absence of the rest — which is precisely `stub<T>`, the helper this repo built,
+  used across ~30 fakes, and then deleted when every remaining call site turned
+  out to have a narrower dependency. A member the double omits is `undefined` at
+  runtime while the type says it is there. `overriding(real, Partial<T>)` does
+  the same member-by-member checking and forwards what it does not override to
+  the real object, so an unmocked call fails out loud. Same reasoning rules out
+  `vitest-mock-extended`'s `mock<T>()`.
+
+- **`satisfies` when the wider type exists only to be checked against;
+  annotate when a caller must SEE the wider type.** The difference is not
+  stylistic. `BURST_SCHEDULE: readonly ScheduledPass[]` widened every entry's
+  `task` back to the interface's type — and the interface said `string` — so a
+  typo in the schedule compiled and would have enqueued a job nothing handles,
+  which graphile-worker then retries until it gives up. `satisfies readonly
+  ScheduledPass[]` checks each entry AND keeps it literal, so the seven names
+  travel through `BurstResult` and `addJob` and the wiring is typo-proof end to
+  end. The other direction: `RESOLVERS` needs its mapped-type annotation,
+  because indexing it with the generic level is what proves the scope.
+
+- **Test the types.** Several properties here hold at the type level and nowhere
+  else, so no runtime test can fail when one breaks: an owner-level route seeing
+  a resolved membership, a reader port fixing its row, a borrowed connection
+  having no `close`. Those used to be true because someone had read the code and
+  said so in a comment — the same standard the assertion ban exists to replace.
+  `src/types.test-d.ts` runs under `vitest --typecheck.only` as the second half
+  of `npm test`. Write each assertion, then BREAK the thing it guards and watch
+  it go red; the first draft here was wrong twice and both were caught that way.
+
+- **Compiler flags are measured, not collected.** On top of `strict` and
+  `noUncheckedIndexedAccess`: `noImplicitReturns`,
+  `noUncheckedSideEffectImports` and `allowUnreachableCode: false`, all three
+  free. Three more were measured and turned down, which is the part worth
+  recording:
+
+  | flag | cost | verdict |
+  | --- | --- | --- |
+  | `noPropertyAccessFromIndexSignature` | 7 errors, 62 rewrites | **no** — every one was `process.env.FOO`, where the maybe-ness is already obvious. Found no bugs and made the code noisier. |
+  | `exactOptionalPropertyTypes` | 18 errors | **not yet** — the distinction is real (`{ tls: undefined }` should not satisfy `{ tls?: T }`) and most fixes are one line per declaration, but it lands on vendor types we do not own: `pg`'s `Client.on` stops satisfying our probe port, and better-auth's `MiddlewareContext`. Revisit when those ship types authored under it. |
+  | `verbatimModuleSyntax` | 2506 errors | **no** |
+  | `skipLibCheck: false` | 15 errors | **no** — all in dependency `.d.ts` files. |
+
+  Measure with `npm run typecheck -- --force`. Without `--force`, turbo
+  cache-hits whole packages and reports a number that is far too low — the first
+  reading for `exactOptionalPropertyTypes` was "2 errors" and the real figure
+  was 18.
+
   Strict TypeScript everywhere; the contracts package enforces boundary types.
   No linter-ignore comments.
 - Every dependency pinned to latest stable at scaffold time.
