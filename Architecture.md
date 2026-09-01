@@ -78,7 +78,7 @@ Do **not** compete on auto-create on Atlas. Compete on safe cleanup everywhere.
 | Data fetching (web) | **TanStack Query** (+ `@tanstack/react-router-ssr-query`) | every read and every write; the ssr-query package carries the cache across SSR (§14.2) |
 | Live updates (web) | **SSE** — an oRPC `eventIterator` route, postgres `NOTIFY` from the pipeline's writes | a pipeline pass lands on the dashboard without a reload, as invalidations of the same keys (§14.9) |
 | Forms (web) | **TanStack Form** + shadcn `Field` | every form, validated against the api's own zod input schemas (§14.6) |
-| Tables (web) | **TanStack Table v9** + **TanStack Virtual** + shadcn `Table` | sorting and filtering for all three dashboard tables; the long ones virtualize, and the api caps what it sends them (§14.7, D47) |
+| Tables (web) | **TanStack Table v9** + **TanStack Virtual** + shadcn `Table` | sorting and filtering for all four dashboard tables; the long ones virtualize, and the api caps what it sends them (§14.7, D47) |
 | Charts (web) | **TanStack Charts** (pre-1.0, wrapped) | the latency line charts; replaced recharts (§14.8) |
 | Job queue | **graphile-worker** | Postgres-backed jobs (no Redis) |
 | Crypto | **@noble/ciphers** | envelope encryption for secrets |
@@ -1238,6 +1238,87 @@ Four decisions, all of them about being honest with holes:
 `indexCount` rides along on each point: a footprint that fell because 40 indexes
 became 30 is a different event from one that fell because 40 indexes got
 smaller, and the sum alone cannot tell them apart.
+
+### 8.2 The indexes ROI cannot name — the cluster's own inventory
+
+§8.1 answers "is the footprint going down". It cannot answer the question a
+reader asks the moment they are shown a proposal: **what else is on this
+collection?**
+
+Every index a cluster has was already stored, with its spec, its size and its
+per-member counters — `cluster_indexes` holds the identity and the shape,
+`index_snapshots` the measurements (§11.2). None of it reached a screen. The only
+index-level payload the dashboard had was `IndexUsage`, and D66 keyed that by
+`recommendationId` because it was attached to the recommendations table. So an
+index nobody had proposed anything about had no size, no counters and no key
+pattern anywhere in the product: the only indexes a customer could see were the
+ones we already wanted to change, and everything the engine judged fine was
+invisible along with the judgement.
+
+`getClusterIndexes` (`GET /clusters/{id}/indexes`) is that population, and it
+needed no collector work and no new storage.
+
+**One row per index the LATEST collect confirmed.** The filter is
+`last_seen_at = (select max(last_seen_at) …)`, which is the same idiom
+`latestIndexFootprint` uses and for the same reason: a collect stamps every run
+it touches with one `now`, and an idle index has its existing run extended rather
+than a new one written, so filtering on `captured_at` would drop exactly the
+indexes that have not changed in weeks. It also settles the rebuild case for
+free — `cluster_indexes` is keyed by spec digest, so a rebuilt index has two
+dimension rows, and only the live one's run reaches that timestamp.
+
+The comparison stays in SQL. Postgres keeps microseconds on a `timestamptz` and a
+JS `Date` is milliseconds, so a `max(last_seen_at)` that has been through the
+application no longer compares equal to the rows it came from. The endpoint reads
+it separately anyway, because the page needs an "as of" — but as a display value
+only, and the repository says so where somebody would otherwise reuse it.
+
+**Keyset paging, not a cap.** `listRecommendations` caps at the top N with an
+honest total (D47) because proposals are *ranked* — the top ones are the answer.
+An inventory is browsed instead: "what else is on `orders`" has no top, so the
+sort is `(database, collection, index_name)` and the cursor is that whole triple.
+Any prefix of it would skip a row — one cluster can hold two indexes of the same
+name in two collections — and an offset page would repeat or skip whatever
+crossed the boundary when a collect landed mid-read (D67 made the same argument
+for the security trail). The optional `database`/`collection` filters are that
+same order's scoping, and `total` narrows with them rather than describing rows
+the reader did not ask for.
+
+**The per-node split is the recommendations table's, verbatim.** `usageSplit`
+(`apps/web/src/components/app/index-usage.ts`) was widened to a structural input
+so both payloads go through it, rather than the blind-spot rule being written a
+second time. That rule is the whole reason the module exists: a per-node number
+that silently omits an unreachable secondary is *worse* than the total it
+replaced, so a member the collect did not reach is **named** in the tooltip and
+never drawn as a zero. Each member's `since` — its counter start — rides in the
+same tooltip, because `$indexStats` counters are cumulative from that instant and
+"0 ops" on a member that restarted an hour ago is not idleness (D114).
+
+**Flags are drawn only when set, and worded for the engine that set them.** The
+stored spec is one fixed set of booleans because the analysis core reasons about
+every engine in one vocabulary (§9.1); a screen has the opposite problem. `ttl`
+and `sparse` are MongoDB-only — both relational collectors hardcode them false —
+`hidden` is never set on PostgreSQL (D106), `include` exists only on SQL Server,
+and `isShardKey` means a shard key, a primary key and a clustered index on the
+three engines. A column of "no"s would be a MongoDB vocabulary with two engines'
+blanks in it, so the page renders badges for what is true and
+`packages/contracts/src/index-flags.ts` decides the word, in the same slot and
+for the same reason as `engine-capabilities.ts`: the browser cannot import an
+adapter, and what this file settles is what a sentence says, never what the
+pipeline does.
+
+`hinted` sits with those flags. It is collected on every snapshot and had never
+been displayed, and it is load-bearing: an index named by a `hint()` cannot be
+hidden — mongod rejects the hint — so the engine refuses to observe or re-order
+it, and until now the only evidence of that decision was a recommendation that
+never appeared.
+
+The last column is whether a live recommendation points at this index. It matches
+on the recommendation's own `index_name` **and** on `target_spec.retire`, because
+a REORDER or a narrowing UPDATE names the index it would *create* while retiring
+an existing one — and retiring an index is a decision about the index being
+retired.
+
 
 ---
 
@@ -2628,6 +2709,7 @@ state, the org switcher, sign out, and the nav rail.
 | `/app/clusters/new` | connecting a cluster, and its cluster quota | none — the quota reads the `org` the layout already warmed |
 | `/app/clusters/$clusterId` (layout) | the cluster's heading, its tabs, and its live-event subscription | `clusters`, to refuse an id this org does not own |
 | `/app/clusters/$clusterId` (index) | ROI, the index-footprint trend (§8.1), recommendations, parked indexes (§7.3.1), latency charts, node roster, per-collection footprint, activity | nine per-cluster keys |
+| `/app/clusters/$clusterId/indexes` | every index the cluster has: keys, flags, size, per-member usage, and whether a recommendation points at it (§8.2) | `cluster-indexes` (first page only) + `nodes` |
 | `/app/clusters/$clusterId/settings` | name, policy, mode, credential rotation, disconnect | `policy` + `databases` — the cluster's own row came with the layout |
 | `/app/settings` (layout) | the heading and three tabs | none |
 | `/app/settings` (index) | this org: name, plan, members, roles, invites, leave, delete | none — reads the `org` the layout warmed |
@@ -2682,8 +2764,11 @@ and a button greyed out by a stale count would be a lie in the other direction.
 ### 14.2 Server state
 
 **TanStack Query owns every read and every write, and there is one key per api
-call.** Eleven cached reads, eleven keys (the twelfth call, `listClusterEvents`,
-is the stream that *invalidates* — §14.9 — and caches nothing):
+call.** The table below is a representative slice rather than the whole set —
+`listClusterEvents` is not in it because it is the stream that *invalidates*
+(§14.9) and caches nothing, and `cluster-indexes` carries its filter and cursor
+IN the key, so it also has a prefix helper (`clusterIndexesAll`) for the
+invalidations that move every page of it at once:
 
 | key | endpoint | invalidated by |
 |---|---|---|
@@ -2697,6 +2782,7 @@ is the stream that *invalidates* — §14.9 — and caches nothing):
 | `latency` | `getLatency` | nothing a user does — a landed collect |
 | `latency-series` | `getLatencySeries` | nothing a user does — a landed collect |
 | `collections` | `getCollections` | nothing a user does — a landed collect |
+| `cluster-indexes` | `getClusterIndexes` | a landed collect; and any pass that moves a recommendation, because the last column says whether one points at each index |
 | `policy` | `getPolicy` | saving the policy form |
 
 `router.invalidate()` appears nowhere in `apps/web/src`.
@@ -3191,8 +3277,10 @@ the *first* box changes and clears a mismatch the reader has already fixed.
 ### 14.7 Tables
 
 **TanStack Table for the logic, the same shadcn primitives for the markup.** The
-three tables on the dashboard — recommendations, per-collection footprint, and the
-audit trail — were `<table>` markup with the rows mapped inline. No sorting, no
+three tables that were on the dashboard — recommendations, per-collection
+footprint, and the audit trail — were `<table>` markup with the rows mapped inline.
+The index inventory (§8.2) is the fourth, and it was written against this from the
+start. No sorting, no
 filtering, a header row that had to be kept in step with the body's by hand, and a
 379-line route that was mostly cells. A cluster with fifty recommendations arrived
 in whatever order the api returned them, which is the one order nobody wants.
@@ -3207,6 +3295,7 @@ components/data-table.tsx        the feature set, the column helper, the compone
 components/app/recommendations-table.tsx   column defs + the per-state action
 components/app/collections-table.tsx       column defs + the two-read row merge
 components/app/activity-table.tsx          column defs
+components/app/index-table.tsx             column defs + the per-engine flag wording
 ```
 
 #### v9, not the v8 shadcn documents
