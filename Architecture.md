@@ -2518,6 +2518,30 @@ every org deleted.
   `inputs.ts` is what it accepts. Inputs are named rather than inline because the
   dashboard's form fields validate against the same objects (§14.6), so a rule has
   one definition and a route cannot refuse what a field accepted.
+- **`nullable()` on the way out, `optional()` on the way in.** `schemas.ts` holds
+  61 `nullable()` and **zero** `optional()`: a response says a field is absent by
+  carrying `null`, so a reader never has to tell "not set" from "not sent".
+  `inputs.ts` is the opposite, and the asymmetry is load-bearing — an absent field
+  on a PUT means "leave it alone", which is a different sentence from a `null` that
+  clears it (`observedDatabasesInput` spells out both).
+- **A timestamp is `instant` (`z.iso.datetime()`), never `z.string()`.** Nineteen
+  fields were the bare string until Sep 2026 (D124), and that is the same
+  unchecked claim as `as`: the type said `string`, thirteen places in the
+  dashboard called `new Date()` on it, and three checked the result. None of the
+  other ten **failed** — they spread, and every outcome reads as an answer.
+  `new Date(bad).getTime() > Date.now()` is `false`, so a pending drop rendered as
+  not pending and its cancel button never drew; the staleness badge that exists
+  to stop old numbers reading as current silently stopped drawing, because
+  `NaN > 48` is also `false`; two screens rendered the literal string "Invalid
+  Date"; and `formatTimestamp` called `.toISOString()`, which **throws**, in the
+  server-render branch. Worth noting that two of those sites already had a
+  `Number.isFinite` guard and it chose the *reassuring* answer.
+
+  UTC only, no offset form: `toISOString` never emits one, so accepting `+02:00`
+  would widen what the api may send without widening what any reader was written
+  for. The reader's half is one `instantOf` (`apps/web/src/lib/instant.ts`)
+  returning `Date | null`, so a caller has to say what it draws for null — and
+  where a NaN branch existed it now says unknown rather than says fine.
 - **Dashboard API:** oRPC (`@Implement` on Nest controllers) over Fastify;
   consumed by the web app through the oRPC OpenAPILink client.
 - **Agent channel (phase 2):** authenticated, outbound-initiated. The agent posts
@@ -4253,7 +4277,25 @@ checks. The tag-versus-tree assertion cannot see it, and neither can CI.
   `Promise<T[]>` for every T: a source whose query rejects is complete and
   claims nothing.
 
-  Two shapes that are not an `as` at all, and are banned by the same script:
+  Three shapes that are not an `as` at all, and are banned by the same script:
+
+  - **A generic function can declare a return type narrower than its body
+    produces, and it compiles.** Found Sep 2026 by auditing this section's own
+    premise, and it had already shipped: `keysOf` promised
+    `(keyof T & string)[]` over a body returning `Object.keys(record)`, which is
+    `string[]`. Inside the generic, `keyof T & string` reduces to `string`, so
+    tsc has nothing to object to — and every call site got the literal key union
+    out of a body that had only ever produced `string[]`. TypeScript declares
+    `Object.keys` as `string[]` **on purpose**, because a value can carry keys
+    its type does not list, so narrowing the result is the claim `as K[]` makes
+    with a signature for syntax. No `as`, no overload, no `any`: invisible to
+    every rule above it. `stdlibOffences` flags a `return Object.keys(…)` under a
+    return type mentioning `keyof`. The replacement is `for…in` plus
+    `Object.hasOwn`, where the key type is the compiler's own judgement rather
+    than ours. **The rule was tightened during the change that added it**, because
+    its first form reported `async …(): Promise<string[] | null>` — a real shape,
+    honestly declared — and a new rule's first false positive is how people learn
+    to switch it off.
 
   - **An overload signature is not checked against its implementation.**
     Measured: `function f<T>(x: T): T[]` declared over a body returning a scalar
@@ -4288,6 +4330,44 @@ checks. The tag-versus-tree assertion cannot see it, and neither can CI.
   the real object, so an unmocked call fails out loud. Same reasoning rules out
   `vitest-mock-extended`'s `mock<T>()`.
 
+- **A `value is T` predicate whose body does not prove `T` is an assertion with
+  `is` for syntax, and the lint script cannot see it either.** `typeof v ===
+  "object" && v !== null` is **true of `[1, 2, 3]`**, so a predicate written that
+  way narrows an array to a record and every reader downstream treats its indices
+  as field names. Sep 2026 found five copies of it under four names — `isRecord`,
+  `isXmlNode`, `isNode`, `isRoute`, two of them in the same directory — and four
+  of the five were unsound in exactly that way. One `isRecord` per app now, and it
+  excludes arrays. The general lesson is the one the overload rule already teaches:
+  the ban catches a syntax, so the shapes worth hunting are the ones that make the
+  same claim without it.
+
+- **One narrowing primitive per app, because three names for one function is how
+  a fifth copy gets written.** `field`, `fieldOf` and `errorCode` were the same
+  function in the same file: `Reflect.get` answers `undefined` for a key that is
+  not there, so `fieldOf`'s missing `name in value` guard changed no answer, and
+  `errorCode` was `field(error, "code")`. The api's live in
+  `src/errors/message.ts` (`messageOf`, `field`, `isRecord`, `keysOf`,
+  `orpcCode`/`orpcStatus`), the dashboard's in `src/lib/narrow.ts`.
+
+  **`at` and `present` are the one justified duplicate, and it is enforced.**
+  Both apps need them and neither can import them: every internal package
+  resolves `exports["."].types` to `./src/index.ts` and `default` to
+  `./dist/index.js`, so a typecheck passes with no build and the runtime does not
+  — and the mssql and postgres integration jobs run `npm ci` and the suite with no
+  build between them. Four went red the day these were shared. What was NOT paid
+  for is drift, and drift had already happened: both copies opened with a comment
+  claiming they held the same thirty lines, while one had grown `keysOf` and the
+  other `field`. `scripts/lint-twins.ts` enforces byte-identity, so anything one
+  app needs alone lives beside its caller. **A comment asserting a duplicate is in
+  sync is not a mechanism** — which is the same finding as the pgEnum comment in
+  the bullet below.
+
+- **`at` returns `T`, not `NonNullable<T>`.** The stricter return stripped `null`
+  out of every element type it was handed, so `at(rows, 0)` on the
+  `(string | null)[]` a nullable column reads back as threw on a perfectly good
+  value and blamed the array's length. Absence is what `at` knows about; a null
+  element is a value, and `present` is how a caller says it will not accept one.
+
 - **`satisfies` when the wider type exists only to be checked against;
   annotate when a caller must SEE the wider type.** The difference is not
   stylistic. `BURST_SCHEDULE: readonly ScheduledPass[]` widened every entry's
@@ -4298,6 +4378,29 @@ checks. The tag-versus-tree assertion cannot see it, and neither can CI.
   travel through `BurstResult` and `addJob` and the wiring is typo-proof end to
   end. The other direction: `RESOLVERS` needs its mapped-type annotation,
   because indexing it with the generic level is what proves the scope.
+
+- **A type spelled twice needs a check, not a comment.** Five types exist once as
+  a zod schema in `@repo/contracts` and once as an interface in
+  `engine/ports.ts`, and the duplication is the layering working — the adapters
+  must not depend on the wire format, and the browser cannot import an adapter.
+  What was not working is that nothing held the pairs together. The engine list
+  was spelled **four** times (contracts' `z.enum`, `db/schema.ts`'s `pgEnum`,
+  the port's union, and `analysis/purge.ts`'s `PurgeEngine`, which had no reason
+  to exist and is now an alias), and the entire mechanism was a comment on the
+  pgEnum reading "must match ClusterEngine in src/engine/ports.ts".
+
+  `EngineCapabilities` already had this problem **and already had the answer** —
+  `engine/registry.test.ts` compares contracts' table against every adapter's own
+  capability, with a comment saying this is exactly the kind of pair that drifts
+  silently — so the best idea in the repo had been applied to one pair out of
+  five. `types.test-d.ts` now holds `ClusterEngine`, `PrivilegeTier`,
+  `TlsOverrides`, `PrivilegeCheck` and `ConnectionDiagnosis`, compared through a
+  local deep-`Mutable` because the two spellings differ in `readonly` on purpose
+  (`http/mappers.ts` copies at the boundary) and the member names are what must
+  not differ. Drift was already caught in ONE direction — add a field to a
+  contract schema and the mapper stops compiling — and the silent direction is
+  the other one: add a field to a port and oRPC's output validation strips it on
+  the way out, so the dashboard simply never sees it.
 
 - **Test the types.** Several properties here hold at the type level and nowhere
   else, so no runtime test can fail when one breaks: an owner-level route seeing
@@ -4317,14 +4420,26 @@ checks. The tag-versus-tree assertion cannot see it, and neither can CI.
   | flag | cost | verdict |
   | --- | --- | --- |
   | `noPropertyAccessFromIndexSignature` | 7 errors, 62 rewrites | **no** — every one was `process.env.FOO`, where the maybe-ness is already obvious. Found no bugs and made the code noisier. |
-  | `exactOptionalPropertyTypes` | 18 errors | **not yet** — the distinction is real (`{ tls: undefined }` should not satisfy `{ tls?: T }`) and most fixes are one line per declaration, but it lands on vendor types we do not own: `pg`'s `Client.on` stops satisfying our probe port, and better-auth's `MiddlewareContext`. Revisit when those ship types authored under it. |
+  | `exactOptionalPropertyTypes` | 36 errors | **yes**, Sep 2026 (D125) — reversed. The earlier verdict blamed vendor types and had the direction backwards: `pg` declares `payload?: string \| undefined` and better-auth declares its hook members the same way, so **our** ports were the narrow ones, refusing the exact value they exist to describe. Widening `ProbeNotification`, `AuthHookContext` and the dashboard's `Answer` to the library's own spelling fixed those, and nothing was waiting on a vendor. |
   | `verbatimModuleSyntax` | 2506 errors | **no** |
   | `skipLibCheck: false` | 15 errors | **no** — all in dependency `.d.ts` files. |
 
   Measure with `npm run typecheck -- --force`. Without `--force`, turbo
   cache-hits whole packages and reports a number that is far too low — the first
-  reading for `exactOptionalPropertyTypes` was "2 errors" and the real figure
-  was 18.
+  reading for `exactOptionalPropertyTypes` was "2 errors", the figure recorded
+  above it was 18, and the real total across all seven projects was 36.
+
+  Two answers cover all 36, and which one applies is a question about meaning
+  rather than about types. Where absent and undefined say the same thing, the
+  property declares `?: T | undefined` — the honest signature, since a caller may
+  omit it OR pass undefined; one such declaration on `OpenClusterOptions.tunnels`
+  fixed eight job call sites. Where the target is a vendor type, the key is built
+  conditionally, and that is the truer form every time: `RequestInit.body` is
+  `BodyInit` and undefined is not one, so a GET carries **no body key** rather
+  than an empty one. Reach for the spread whenever absence is load-bearing — the
+  connect form sends no `observedDatabases` key at all, because a missing field is
+  what the api reads as "observe every database", and a key holding undefined only
+  ever worked because `JSON.stringify` drops it.
 
   Strict TypeScript everywhere; the contracts package enforces boundary types.
   No linter-ignore comments.
