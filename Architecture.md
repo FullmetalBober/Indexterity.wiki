@@ -4159,14 +4159,45 @@ checks. The tag-versus-tree assertion cannot see it, and neither can CI.
 ## 16. Engineering standards
 
 - **No type assertion but `as const`, and the ban is enforced rather than asked
-  for.** `scripts/lint-assertions.ts` parses every `.ts`/`.tsx` under `apps`,
-  `packages` and `scripts` and fails `npm run lint` on any `AsExpression` that is
-  not a literal narrowing. It parses rather than greps, because text cannot tell
-  a type assertion from `select id::text as id` or from the word "as" in a
-  sentence, and the honest answer to "how many are left" has to be a number. The
-  allowlist is empty and has stayed empty. Generated files (`*.gen.ts`) are
-  skipped: TanStack rewrites `routeTree.gen.ts` on every build, and a rule nobody
-  can obey is a rule people learn to disable.
+  for.** `scripts/lint-assertions.ts` parses every `.ts`/`.tsx`/`.mts` under
+  `apps`, `packages`, `scripts` and `deploy` and fails `npm run lint` on any
+  `AsExpression` that is not a literal narrowing. It parses rather than greps,
+  because text cannot tell a type assertion from `select id::text as id` or from
+  the word "as" in a sentence, and the honest answer to "how many are left" has
+  to be a number. Generated files (`*.gen.ts`) are skipped: TanStack rewrites
+  `routeTree.gen.ts` on every build, and a rule nobody can obey is a rule people
+  learn to disable.
+
+  **The allowlist has exactly one entry, and getting there took going to zero
+  first.** `apps/api/src/test-utils.ts` holds `stub<T>(partial: Partial<T>): T`.
+  It was written, used across ~30 fakes, deleted when the allowlist emptied
+  itself, and then brought back — which is the useful part of the story, because
+  the zero is what proved where it belongs. `Partial<T>` checks every member a
+  double DOES define, name and type; only the absence of the rest is claimed, and
+  that absence has a cost worth stating: an omitted member is `undefined` at
+  runtime while the type says it is there.
+
+  **Which to reach for is decided by the problem, not by taste.** Five ports were
+  probed against `stub` directly rather than argued about, and four do not
+  compile: a generic `query<T>` cannot be honestly handed data (the only value
+  assignable to `T[]` for every `T` is `[]`), and drizzle's `execute`/`select`
+  return builder classes that an object literal is not. The fifth compiles and
+  would be a downgrade — `MssqlReplicaCatalog` is one method standing in for a
+  dependency on a 22-member class, so collapsing it widens production to shorten
+  a test. So:
+
+  - **A dependency wider than its user is a design fix.** Name the port. The test
+    then writes a COMPLETE implementation, which is not a fake at all but a
+    second implementation — and the test usually gets better as a side effect
+    (`emitClusterEvent` took a whole `Database` to send one `pg_notify`, so its
+    test could only assert that `execute` had been CALLED; against a one-method
+    `EventNotifier` it asserts the event).
+  - **A vendor type with eighteen members that a test touches one of is a
+    `stub`.** Writing those out is cost with no reader.
+  - **When the statement is "no member of this is expected", combine them:**
+    `stub<T>(new Proxy({}, { get: refuse }))`. `new Proxy({}, …)` IS a `{}`, so it
+    satisfies `Partial<T>` honestly — one line, complete, and it still throws
+    naming whichever member somebody reached for.
 
   The argument is a result, not a principle. The repo carried 37 double
   assertions and 30 test fakes; none survived contact with an alternative, and
