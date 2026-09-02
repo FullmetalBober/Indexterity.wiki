@@ -1438,16 +1438,48 @@ application no longer compares equal to the rows it came from. The endpoint read
 it separately anyway, because the page needs an "as of" — but as a display value
 only, and the repository says so where somebody would otherwise reuse it.
 
-**Keyset paging, not a cap.** `listRecommendations` caps at the top N with an
-honest total (D47) because proposals are *ranked* — the top ones are the answer.
-An inventory is browsed instead: "what else is on `orders`" has no top, so the
-sort is `(database, collection, index_name)` and the cursor is that whole triple.
-Any prefix of it would skip a row — one cluster can hold two indexes of the same
-name in two collections — and an offset page would repeat or skip whatever
-crossed the boundary when a collect landed mid-read (D67 made the same argument
-for the security trail). The optional `database`/`collection` filters are that
-same order's scoping, and `total` narrows with them rather than describing rows
-the reader did not ask for.
+**Offset paging, not a cap and no longer a keyset.** `listRecommendations` caps at
+the top N with an honest total (D47) because proposals are *ranked* — the top ones
+are the answer. An inventory is browsed instead: "what else is on `orders`" has no
+top, so the sort is `(database, collection, index_name)`, which is a total order
+because one cluster can hold two indexes of the same name in two collections. The
+optional `database`/`collection` filters are that same order's scoping, and
+`total` narrows with them rather than describing rows the reader did not ask for.
+
+It was a keyset cursor until Sep 2026, and the swap is a trade rather than a
+simplification (D133). Keyset can only **step**, so "browsed" was being used to
+justify a control that cannot browse: a Back button, a More button, no page
+number, and a reader who wants the last of six pages clicking More five times.
+What offset gives up is what keyset had for free — the set moves under the reader,
+a collect lands, and a page boundary can then repeat or skip the row that crossed
+it.
+
+Survivable here, and **not** in the security trail D67 argued for, which is the
+whole case rather than an exception:
+
+| | inventory | security trail |
+|---|---|---|
+| what a read is for | "what else is on `orders`" | establishing that nothing happened |
+| a skipped row is | still there next read, under a filter, or on the page either side | a false negative about a security event |
+| where the set grows | anywhere in namespace order, hours apart | at the head, continuously |
+
+Two things keep the exposure small and both are deliberate: `total` is re-counted
+per request rather than carried in a cursor, so the page count follows a set that
+changed size mid-browse, and the collect cadence is hours against a reader who
+pages in seconds.
+
+**Past the end it clamps, to the page boundary.** A reader who narrows the filter
+while on page five has asked for an offset that no longer exists. An empty table
+under a "517 indexes" heading reads as a broken screen rather than as a moved
+boundary — and a clamp to the raw offset would serve a window straddling two
+pages, so rows would appear twice. Where it landed comes back as `offset`/`limit`
+beside `total`, so the control follows the rows instead of insisting on a page
+that is gone.
+
+**Sorting and filtering remain page-scoped, and the footer says so.** Paging on
+the server and sorting on the client cannot both be true at once, so "sort by
+size" orders the page and not the cluster. Saying it is better than a control that
+looks like it did something larger than it did.
 
 **The per-node split is the recommendations table's, verbatim.** `usageSplit`
 (`apps/web/src/components/app/index-usage.ts`) was widened to a structural input
@@ -3620,10 +3652,28 @@ components/app/workload-table.tsx          column defs + the ESR line and the ou
 9.0.0 is the `latest` tag and the repo's standing rule is latest stable (§2.6),
 but the deciding argument is v9's **opt-in feature registry**: what a table can do
 is settled statically, in one `tableFeatures({ ... })` outside any component, so
-the grouping, pagination and row selection none of these three use are not in the
-bundle. Registering a feature to call its getter is paying for it twice, which is
-why rows are walked with `getAllCells()` rather than `getVisibleCells()` — the
-latter belongs to `columnVisibilityFeature`, and nothing here hides a column.
+the grouping and row selection none of these three use are not in the bundle.
+Registering a feature to call its getter is paying for it twice, which is why rows
+are walked with `getAllCells()` rather than `getVisibleCells()` — the latter
+belongs to `columnVisibilityFeature`, and nothing here hides a column.
+
+**Pagination joined the registry in Sep 2026 (D133), and it is the one feature
+that is not additive on its own.** `rowPaginationFeature` defaults
+`PaginationState` to `{ pageIndex: 0, pageSize: 10 }`, so registering it and
+nothing else would have quietly cut the recommendations and footprint tables —
+which page nothing and pass no pagination props — to ten rows each. Every table
+therefore passes `manualPagination: true` unconditionally. Under it the slicing
+function is never called and every row is returned, so the feature contributes
+the page **arithmetic** (`getPageCount`, `getCanNextPage`, `setPageIndex`,
+`setPageSize`) and no slicing at all, which is exactly what is wanted when the
+server owns the page (§8.2).
+
+One more v9 shape worth knowing: `onPaginationChange` is handed an **updater**,
+not a value — both `setPageIndex` and `setPageSize` call it with a function of the
+previous state, and `setPageSize`'s recomputes the page index so the row at the
+top of the page stays in view. `DataTable` resolves it against the caller's own
+state before calling back, so a caller receives the state it is about to request
+and there is no table-held copy to drift from it.
 
 The costs are real and worth writing down. The integration had to be written from
 the type definitions rather than from any published example — shadcn's data-table
