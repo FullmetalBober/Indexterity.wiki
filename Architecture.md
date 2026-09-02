@@ -921,10 +921,64 @@ stateDiagram-v2
    > and RAM. Hiding yields no write/space benefit — it is purely a safety probe.
    > Real benefit arrives only at `DROPPED`.
 4. `OBSERVE` — grace window (default 30d, see §7.3). Watch for query-latency
-   regressions or errors. On any degradation, un-hide instantly (one `collMod`) and
-   re-evaluate.
+   regressions **and for failed operations** — two separate questions, see below. On
+   any degradation, un-hide instantly (one `collMod`) and re-evaluate.
 5. `DROPPED` — only after a clean observe window, and always human-confirmed. This
    is the sole irreversible step.
+
+#### The window watches two things, because a failed query is a FAST query
+
+This page claimed "latency regressions or errors" for a long time before the errors
+half was true (D131). It is worth being precise about why the omission was not a
+small one.
+
+Measured on mongod 7.0.39, with a text index hidden and its `$text` queries
+therefore failing outright:
+
+| what the gate reads | what it saw |
+|---|---|
+| `$indexStats.accesses.ops` | **0** — the query never reaches the index |
+| `$collStats latencyStats` | the failed reads counted, at ~159 µs/op against a 245 µs/op baseline |
+| `evaluateRegression` | `STABLE` — the ratio went **down** |
+
+So the hide broke the application and every gate downstream read that outage as the
+result it was hoping for. A latency gate cannot be fixed to catch this; it is
+answering a different question correctly.
+
+**The failure signal is ONE-WAY.** Failures seen roll a hide back; failures unseen
+decide nothing. That is not a hedge — every source is optional and one engine has
+none, so a gate that required the signal would refuse every drop on every cluster
+that cannot produce it.
+
+| engine | source | marker |
+|---|---|---|
+| MongoDB | `system.profile` (the opt-in workload tier) | `ok: 0` with an `errCode`; a success carries neither |
+| SQL Server | Query Store runtime stats | `execution_type = 4`, `'Exception'` — verified on 2022, and only captured at all under `QUERY_CAPTURE_MODE = ALL` for an infrequent query |
+| PostgreSQL | **none exists** | `xact_rollback` is per database and counts transactions; `pg_stat_statements` has no error column and does not record a statement that errored |
+
+Neither `top` nor `serverStatus` substitutes on MongoDB, both probed: per-namespace
+`top` totals are total/readLock/writeLock/queries/getmore/insert/update/remove/
+commands with no failure field, and `serverStatus.metrics.operation` carries only
+specific errors (`writeConflicts`, `temporarilyUnavailableErrors`) server-wide.
+
+Four verdicts, for the same reason the latency side has more than two:
+
+- **`INTRODUCED`** — nothing was failing before the hide and something is now. The
+  only one that acts: un-hide, reject, cool down, and tell the owner in as many
+  words that a latency check could not have caught it.
+- **`INCONCLUSIVE`** — failures exist but cannot be attributed, either because they
+  were already happening or because there is no before to compare against. Reported
+  and never acted on: a collection with its own pre-existing errors must not be able
+  to veto every drop on it forever.
+- **`CLEAN`** — nothing *seen* since the hide. Never "nothing happened":
+  `system.profile` is capped, so the source reports its own reach and absence is
+  only a claim within it.
+- **`UNAVAILABLE`** — no source, so no question was asked. Written into the audit
+  line like the others, because a gate that ran and cleared the drop must not read
+  the same as a gate that never ran (D19).
+
+Errors are checked **before** latency, and before the observation window is required
+to be complete. A slowdown can wait for the window to fill; an outage cannot.
 
 ### 7.2 Creates
 
