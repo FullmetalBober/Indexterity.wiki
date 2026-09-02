@@ -661,9 +661,61 @@ Hard block. These are never eligible for an automated drop, regardless of usage:
   unused. Dropping one can allow data corruption.
 - **TTL** indexes — they expire documents; low query usage is expected.
 - **Shard key** indexes — the cluster breaks without them.
+- **Text, `2dsphere` and legacy `2d`** indexes — the index *is* the access
+  path, so hiding one makes `$text` or `$near` **fail** rather than slow down.
+  See below: this one is not a matter of bias, the gate cannot be run at all.
 - Partial / sparse indexes serving a constraint.
 - Any index younger than the observation window (insufficient data).
 - Any index used on **any** replica-set member.
+
+#### Why hiding a text or geo index is not a reversible experiment
+
+Every other member of this list is protected because dropping it does something
+no latency gate can see. These three are protected because **the gate cannot be
+run on them.**
+
+Measured on mongod 7.0.39, each index hidden with `collMod`:
+
+| index | query | while hidden |
+|---|---|---|
+| `text` | `$text` | `NoQueryExecutionPlans (291)` — *need exactly one text index for $text query* |
+| `2dsphere` | `$near` / `$geoNear` | `NoQueryExecutionPlans (291)` |
+| `2d` | `$near` | `NoQueryExecutionPlans (291)` |
+| `2dsphere` | `$geoWithin` | served, by falling back to a collection scan |
+| `hashed` | equality | served, by falling back to a collection scan |
+
+So the hide stage is an outage rather than an experiment, and every gate that
+follows reads that outage as confirmation the index was dead:
+
+- `$indexStats.accesses.ops` stays at **0** — the query never reaches the index.
+  The pre-flight re-check sees zero recent ops and passes.
+- `$collStats latencyStats` does count the failed reads, and they are **faster**
+  than the baseline they are compared against: 159 µs/op against 245 µs/op on the
+  same server. `evaluateRegression` returns `STABLE`.
+
+Nothing in the pipeline observes query **errors**, only latency, so there is no
+point at which the un-hide fires. The drop graduates on the strength of the
+damage the hide did. Closing that — an error-rate signal beside the latency one —
+is a separate piece of work; this list is what makes it unnecessary for safety.
+
+`hashed` is deliberately **not** on the list. Hidden, it degrades to a collection
+scan like any ordinary index, which is exactly the regression the observe gate
+exists to catch.
+
+`2d` is on it, and getting it there needed a fix one layer down: the collector
+normalized every unrecognized key form to `1`, so a legacy geo index arrived as
+`{loc: 1}`. That is not merely unprotected — as an ordinary ascending key it also
+reads as a key-prefix of any wider `{loc: 1, …}` index, which makes it a
+`DROP_REDUNDANT` candidate on structure alone, with no usage evidence required
+(§6.4). The direction is now carried through (D129).
+
+**Where the finding goes.** Into the advisory tier, not into silence: an unused
+text or geo index is reported as `ADVISORY_REVIEW` with its score and its own
+rationale, naming the operator that would fail. `promoteByScore` excludes
+`ADVISORY_REVIEW` at every threshold including `0`, so it can never be approved
+unattended, and the reader is told to drop it by hand if the feature it served is
+gone. Refusing to report it instead would be the invisible-refusal problem of
+§6.2 (#277) in a new place.
 
 Bias: when uncertain, keep. The one exception is not an exception to that bias —
 see below: re-ordering a protected index's key DIRECTIONS removes nothing, and
@@ -690,7 +742,7 @@ is a fact about MongoDB rather than a policy:**
 | TTL | single-field only in MongoDB, so there is never a direction to change |
 | shard key | cannot be dropped, and a hashed shard key cannot be re-ordered, so the original could never be retired |
 | `_id_` | cannot be modified at all |
-| text / hashed / 2dsphere keys | not ordered fields; "direction" does not apply |
+| text / hashed / 2dsphere / 2d keys | not ordered fields; "direction" does not apply |
 
 Which leaves exactly one target: a **compound unique index whose direction
 pattern cannot serve a sort the workload performs**. Whether that set is large
