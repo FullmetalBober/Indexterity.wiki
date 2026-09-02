@@ -365,7 +365,8 @@ it is **per-member**. Consequences the engine must handle:
   It used to refuse the whole history instead, and D96 measured whether that was
   too strict and answered no. **That answer was about a different relaxation** —
   replaying the gate against *only the stretch since the last reset*, which found
-  post-reset tails of 0.16 days against a 7-day warm-up. Truncation buys nothing,
+  post-reset tails of 0.16 days against the 7-day warm-up of the time — which is now
+  the auto-apply floor rather than the gate on saying anything (D130). Truncation buys nothing,
   and the tail arithmetic proving it is exactly the reason not to truncate: the
   epochs *before* the reset are just as accountable to a differenced series.
   Measured on a cluster restarting nightly, the old rule discarded 74.9 hours of
@@ -519,7 +520,7 @@ cycle, fall back to `FLAT_ZERO` rules.
 
 #### Every trust threshold is a duration, never a count of collect intervals
 
-`minActiveHours: 72`, `recentHours: 12`, `minHistoryDays: 7`, `maxGapHours: 48` —
+`minActiveHours: 72`, `recentHours: 12`, `minHistoryDays: 3`, `maxGapHours: 48` —
 all durations, and the first two were counts until Aug 2026. `minActiveIntervals:
 12` *was* three days of traffic and `recentWindow: 3` *was* the last twelve hours,
 but only because a collect interval happened to be six. Change the schedule from
@@ -536,6 +537,51 @@ today read as decommissioned.
 `minHistory` stays a count on purpose: it is how many data points separate a
 pattern from a flat line, which is a question about samples and not about time.
 `minHistoryDays` beside it is the durational half of the same gate.
+
+#### Two spans, because saying something and doing something are not the same ask
+
+`minHistoryDays` was 7 until Sep 2026, and it was one number doing two jobs: it
+decided both whether a usage finding could be **shown** and whether the engine
+could **act** on one. Seven is the smallest span covering a weekly cadence, which
+is the right floor for an unattended deletion — a shorter one calls the weekly
+batch job's index dead because it happened not to run yet. Applied to disclosure it
+meant a newly connected cluster spent its first week showing an empty panel and a
+sentence about why the panel was empty.
+
+| | span | what it gates |
+|---|---|---|
+| `CLASSIFY_OPTIONS.minHistoryDays` | 3 days | whether a usage finding is made at all — the proposal, the advisory tier, the trust metric |
+| `AUTO_APPLY_HISTORY_DAYS` | 7 days | whether `promoteByScore` may approve one with no human, checked against `recommendations.evidence_days` |
+
+**Three, and not lower, because `minActiveHours: 72` is the real floor.** It is the
+check immediately behind this one and refuses until the collection has actually
+served reads for 72 hours, so a shorter warm-up would buy nothing but a different
+sentence — `span-too-short` becomes `collection-idle`. The number is chosen to meet
+the gate that would answer instead of it.
+
+**And the score had to move with it, or this would have been a change to what gets
+deleted.** The history term in `dropScore` is a credit of 25 points spread over a
+month, so three days of watching earned 2 and a week earned 5 — and
+`policies.auto_apply_score` is compared against that same number. A `FLAT_ZERO` on
+a gigabyte index scored 50 + 2 + 20 = **72** on three days, above the 70 the engine
+recommends as a threshold. The first week is now a discount rather than absent
+credit (`thinEvidencePenalty`): 25 points decaying to zero at a week of collects,
+so the same index scores 58, still surfaces, and cannot auto-apply. Zero exactly at
+a week means nothing past the first week moves and the 95-point ceiling on a drop is
+untouched. Usage findings only — a redundancy verdict is provable from the index
+list and rests on no span, so charging it for a short history would be charging it
+for evidence it never claimed.
+
+`evidence_days` is nullable, and NULL reads as **eligible**. That is the finding
+saying it does not rest on a span — a redundancy verdict, a create — or a row
+written before the column existed. Classify deletes and re-inserts its own
+`PROPOSED` rows every pass, so failing NULL closed would freeze proposals carrying
+months of evidence for one cadence, to protect against rows that are about to be
+rewritten anyway.
+
+A **hand**-approved drop is untouched by all of this: it never reaches
+`promoteByScore`. Somebody clicking Approve on three days of evidence is a person
+deciding, which is exactly the distinction the two spans draw.
 
 `activeHours` credits each interval at most the series' **median gap**, measured
 from the data — a pure engine cannot know what the scheduler is set to, and a
