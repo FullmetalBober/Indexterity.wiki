@@ -331,7 +331,7 @@ before the first request.
 | `CREATE` | workload needs it (phase 2 — needs profiler) | low (additive) |
 | `UPDATE` | extend an index to a wider key set, or narrow it to a shorter one | low |
 | `REORDER` | a PROTECTED compound index's key DIRECTIONS cannot serve a sort the workload performs. Same keys, same order, built before the original is retired — approval-only (§6.5) | low (additive; nothing is unenforced at any instant) |
-| `ADVISORY_REVIEW` | a finding a human has to act on: a TTL candidate, or a direction mismatch the engine may not fix itself | none (nothing is applied) |
+| `ADVISORY_REVIEW` | a finding a human has to act on and the engine may not: a TTL candidate, a direction mismatch, or an unused **text/geo** index whose drop the observe window cannot test (§6.5) | none (nothing is applied) |
 
 ### 6.2 Usage detection — the subtlety that causes outages if wrong
 
@@ -755,7 +755,25 @@ reads as a key-prefix of any wider `{loc: 1, …}` index, which makes it a
 `DROP_REDUNDANT` candidate on structure alone, with no usage evidence required
 (§6.4). The direction is now carried through (D129).
 
-**Where the finding goes.** Into the advisory tier, not into silence: an unused
+**What the advisory tier does NOT cover any more.** It used to report every
+never-drop index that showed no usage — unique, TTL, shard key — and that was
+wrong on its own premise (D134). `$indexStats.accesses.ops` counts **query**
+access and nothing else. Measured on mongod 7.0.39: a unique index that enforced
+its constraint across fifty inserts and refused a duplicate sat at `ops 0`
+throughout, and a TTL index expiring documents does the same. `FLAT_ZERO` is
+those indexes' permanent expected state, so "no recorded usage" was never a
+finding about them — which is what the safety list above has always said in
+words (*"zero query ops does not mean unused"*, *"low query usage is expected"*)
+while the advisory tier reported it anyway. On one real cluster that was twelve
+unique and five TTL rows, every one scoring 72 with identical text.
+
+A text index is the opposite, and that is why this one survives: three `$text`
+queries move its counter 0 → 3, so zero means the queries genuinely did not run.
+The visibility those rows used to provide is now the index inventory's job
+(§8.2), which shows every index a cluster has with its flags and usage whether
+or not the engine has an opinion about it.
+
+**Where the text/geo finding goes.** Into the advisory tier, not into silence: an unused
 text or geo index is reported as `ADVISORY_REVIEW` with its score and its own
 rationale, naming the operator that would fail. `promoteByScore` excludes
 `ADVISORY_REVIEW` at every threshold including `0`, so it can never be approved
@@ -1476,10 +1494,44 @@ pages, so rows would appear twice. Where it landed comes back as `offset`/`limit
 beside `total`, so the control follows the rows instead of insisting on a page
 that is gone.
 
-**Sorting and filtering remain page-scoped, and the footer says so.** Paging on
-the server and sorting on the client cannot both be true at once, so "sort by
-size" orders the page and not the cluster. Saying it is better than a control that
-looks like it did something larger than it did.
+**The sort and the filter are the api's too, because the paging is (D135).**
+Paging on the server and sorting in the browser cannot both be true at once: the
+server chooses which hundred rows arrive, so a header that reorders those hundred
+makes "sort by size descending" mean *the biggest of an arbitrary hundred*. The
+rule across the whole dashboard is one line — **whoever chooses the rows chooses
+the order and the filter** — and which side that is depends on whether the read is
+capped or paged:
+
+| read | strategy | sort + filter |
+|---|---|---|
+| `listRecommendations` | capped at 500 with a true total (D47) | browser (D33) |
+| `listActions` | capped at 50 | browser |
+| `getCollections` | uncapped; measured at 55 KB for 200 collections (D47), and it feeds charts that want every row | browser |
+| `getClusterIndexes` | **paged** (D133) | **api** |
+| `getClusterWorkload` | **paged** (D133) | **api** |
+
+A cap is what makes the browser's version honest: the rows in hand are the whole
+set the reader was handed, and *"500 of 4,000"* says the rest exists.
+
+`sort` is a closed enum rather than a column name, because the value reaches an
+`ORDER BY` — the repository maps each key to an expression in a record that is
+total over the enum, so `?sort=1;drop table x` is a 400 from zod rather than a
+question about escaping. Each enum value is also the dashboard column's `id`, so
+nothing translates between the header and the query.
+
+Some columns lose sorting as a result, and that is the honest half: the key
+pattern, the flag count and the proposal are computed *after* the read — out of
+the spec jsonb, per engine in the dashboard, and from a lookup scoped to the page
+— so the database cannot order the cluster by them. They say `enableSorting:
+false` instead of sorting one page and looking like they sorted the cluster.
+`totalOps` is kept at a cost: the per-member split IS the stored value (D66), so
+ordering by usage is a per-row jsonb aggregate and unindexable by nature.
+
+The filter changed meaning with the move — narrower in scope, wider in reach. It
+matched any rendered cell of the page; it now matches `database.collection` and
+the index name across the whole cluster, and the placeholder says which. `%` and
+`_` are escaped, since `ilike` escapes nothing itself and a reader searching for
+the index `id_1` meant `id_1`.
 
 **The per-node split is the recommendations table's, verbatim.** `usageSplit`
 (`apps/web/src/components/app/index-usage.ts`) was widened to a structural input
