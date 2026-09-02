@@ -980,6 +980,19 @@ Four verdicts, for the same reason the latency side has more than two:
 Errors are checked **before** latency, and before the observation window is required
 to be complete. A slowdown can wait for the window to fill; an outage cannot.
 
+**The universal version of this signal was measured and does not exist.** A hide is
+subtractive, so reads it was serving cannot get faster — which suggests a window that
+measures *faster* is suspicious, and that check would need no optional source at all.
+It was replayed against 9,105 judgeable ratios from 1,061 real production namespaces
+that were never hidden, and the low tail is far too wide: **p25 = 0.845, p10 = 0.690**,
+with 14% of untouched windows below 0.75. Against that, a *fully* broken collection
+measures **0.88** on mongod 7.0.39 — a quarter of clean windows look more suspicious
+than total breakage. A failed query still pays query planning (~140-160 µs, the same
+order as a cheap indexed read), so failure barely moves the average. Requiring ops to
+be up as well filters almost nothing, and the tail does not narrow with window length.
+Do not re-file this without a signal that separates the two classes; see D132 for the
+full numbers, including the misleading 159-against-245 figure it was filed on.
+
 ### 7.2 Creates
 
 ```mermaid
