@@ -78,7 +78,7 @@ Do **not** compete on auto-create on Atlas. Compete on safe cleanup everywhere.
 | Data fetching (web) | **TanStack Query** (+ `@tanstack/react-router-ssr-query`) | every read and every write; the ssr-query package carries the cache across SSR (§14.2) |
 | Live updates (web) | **SSE** — an oRPC `eventIterator` route, postgres `NOTIFY` from the pipeline's writes | a pipeline pass lands on the dashboard without a reload, as invalidations of the same keys (§14.9) |
 | Forms (web) | **TanStack Form** + shadcn `Field` | every form, validated against the api's own zod input schemas (§14.6) |
-| Tables (web) | **TanStack Table v9** + **TanStack Virtual** + shadcn `Table` | sorting and filtering for all four dashboard tables; the long ones virtualize, and the api caps what it sends them (§14.7, D47) |
+| Tables (web) | **TanStack Table v9** + **TanStack Virtual** + shadcn `Table` | sorting and filtering for all five dashboard tables; the long ones virtualize, and the api caps what it sends them (§14.7, D47) |
 | Charts (web) | **TanStack Charts** (pre-1.0, wrapped) | the latency line charts; replaced recharts (§14.8) |
 | Job queue | **graphile-worker** | Postgres-backed jobs (no Redis) |
 | Crypto | **@noble/ciphers** | envelope encryption for secrets |
@@ -1319,6 +1319,140 @@ a REORDER or a narrowing UPDATE names the index it would *create* while retiring
 an existing one — and retiring an index is a decision about the index being
 retired.
 
+### 8.3 The queries that miss an index — stored, and the gate that declined them
+
+§8.2 is the drop side's inventory. This is the create side's, and unlike §8.2 it
+**needed a storage decision**: nothing about the workload was persisted at all.
+
+`collector.collectWorkload` has always returned every scanning query shape with
+`collscan`, `sortedInMemory`, `count`, `docsExamined` and `observedForHours`.
+`jobs/suggest.ts` read them once an hour, used them in memory, and persisted
+**only the recommendations that cleared every create-side gate**:
+
+| gate | where | what it discarded |
+|---|---|---|
+| `docCount < TRIVIAL_COLLECTION_DOCS` (100) | eligibility | scans on small collections |
+| `dataSizeBytes > policy.maxCollectionSizeBytes` | eligibility | collections too big to index unattended |
+| `weeklyScan < MIN_WEEKLY_DOCS_EXAMINED` (1M) and no blocking sort | cost gate | everything under a million documents a week |
+| `minCount` floor + rate (`isRecurring`), and `isWorthIndexing` | `analysis/workload.ts` | one-off and ad-hoc shapes |
+| cooldown / standing / already exists | proposal loop | shapes whose index we will not propose again |
+| `policy.workloadAnalysis === false` | pass entry | the whole workload |
+
+Every one of them is right. Each worked by making a **finding** disappear along
+with the proposal, and the `WORKLOAD` note only ever recorded `budget` — so a
+query walking 900k documents a week on a small collection was seen, priced,
+discarded, and never mentioned. That is the same defect D99 (#277) fixed on the
+drop side, on the other half of the engine.
+
+`getClusterWorkload` (`GET /clusters/{id}/workload`) is the surface, and
+`workload_shapes` is the table behind it.
+
+#### One row per shape, not a time series
+
+`index_snapshots` is run-length encoded because an idle index reports
+byte-identical counters collect after collect (D39). That reasoning does not
+transfer. A shape worth reporting is one that **keeps running**, so its counters
+move on every pass, and a run keyed on the counter would collapse nothing in
+exactly the case worth collapsing.
+
+What the page actually asks is "was this scanning last week too, or did it start
+on Tuesday" — which is two timestamps. So a row carries `first_seen_at`, the
+newest reading, and an `observations` count, and is upserted in place. Storage is
+then a function of how many distinct shapes the cluster **has**, which is the
+same property run-length encoding buys for the snapshot series by a longer route.
+
+Only **scanning** shapes are stored. A shape the planner served from an index is
+not a finding, and storing it would make the table the size of the workload
+rather than the size of the problem.
+
+The measurement columns are **replaced** on each pass rather than accumulated:
+`$queryStats` counts from the store's own start and the profiler's ring reports
+what it still holds, so the counters are already cumulative and adding ours on
+top would double-count (D26). Two columns are computed by the pass and recorded
+rather than re-derived on read — `weekly_docs_examined` and `severity` — because
+both need the collection's document count as a fallback when the source reports
+no `docsExamined`, and that number is not a fact about the shape.
+
+#### `constants` is dropped on the way in
+
+This is the trust decision the feature turned on. `constants` is the one field on
+a `QueryShape` carrying real customer **values**: only the profiler populates it,
+since `$queryStats` shapifies literals away, and the profiler is the workload
+source below MongoDB 8.0 — which D94 shipped **on by default**, accepting the
+trust cost for a read that was *transient*.
+
+Persisting the same values into our control-plane postgres is a different
+question with a different answer. The page has no use for a literal — it shows
+the shape an index would have to cover — so the values go on being used in memory
+to derive a partial-index candidate and are never written. `storedShapeOf`
+constructs the stored object field by field rather than spreading the shape,
+which is what makes that structural rather than a filter somebody could forget,
+and an integration assertion queries on literals and checks they are absent from
+the stored jsonb.
+
+#### The declining gate is reported, never re-derived
+
+The page's whole claim is "this is the gate that declined it", and that can only
+be true if the pipeline says so.
+
+`CreateCandidate`, `SortOrderAdvisory` and `ReorderCandidate` now carry
+`sourceShapes` — every shape they answer, including the ones folded in by
+consolidation and by two shapes wanting the same index — and `recommendCreates`
+takes an optional **decline sink** that names `not-recurring`, `ad-hoc-client`,
+`index-exists` or `no-candidate` as each check fires. Both additions are
+additive and optional, so no existing caller or test changed.
+
+`jobs/suggest.ts` then seeds a `ShapeLedger` with every scanning shape as it
+enters a collection and lets each producer overwrite with the gate that actually
+fired. `proposed` is sticky, and that exception is load-bearing: three producers
+read the same shapes and disagree by design — a re-order answers an in-memory
+sort that the create rule declines as already indexed — so a shape one of them
+acted on must not read as declined because another had nothing to say about it.
+
+The alternative was for the writer to re-apply `isRecurring`, `isWorthIndexing`
+and the already-indexed test to work out why a shape produced nothing. That is a
+second copy of the rules, true only until it drifted, on the one page whose value
+is that it reports what the engine actually did.
+
+#### Two gates cannot have rows, and one leaves nothing at all
+
+The document floor and the size ceiling fire **before** the workload is read:
+`collectWorkload` is only asked about the namespaces that clear them. Widening
+that read means a profiler dial per collection on every cluster below MongoDB 8.0
+— `collectSlowQueries` is the per-namespace fallback — which is a real cost to pay
+for a row saying a 40-document collection was not analysed. So the pass counts
+those collections into its own `analysis_notes.suppressed` map, which is
+free-form by design and therefore costs no migration, and the page reports two
+numbers beside the table.
+
+`policy.workloadAnalysis === false` is the third: `suggestForCluster` returns
+before it reads anything, so there is nothing to count either. The payload
+carries a boolean for it, because an empty table otherwise means both "nothing is
+scanning" and "nobody looked" — and that is the distinction D19 exists to
+protect.
+
+#### Ranking and paging
+
+Ranked by documents walked per week, descending, because this is a list of
+problems rather than an inventory: the worst are the answer. The sort key is
+`coalesce(weekly_docs_examined, -1)`, which does two things — Postgres sorts
+nulls FIRST under `desc`, so the one row whose cost nobody measured would
+otherwise head a page ranked by cost, and making the key total is what lets the
+keyset cursor be a plain number rather than a nullable one that a
+null-propagating tuple comparison would drop every unmeasured shape after. Same
+reasoning as `orNull` in the collections table.
+
+A `declinedOnly` filter is the page's own question, expressed as
+`outcome <> 'proposed'` rather than a list of the declining outcomes, so a gate
+added later is declined by default — the safe direction, since the alternative is
+a new gate silently vanishing from the filter that exists to show it.
+
+`outcome` is a **text** column, not an enum, for the reason
+`clusters.blocked_reason` is: adding a gate should be a constant rather than a
+migration, and an outcome written by a newer worker than the api reading it must
+render as itself with no explanation rather than fail the page it is on.
+
+
 
 ---
 
@@ -2442,16 +2576,32 @@ read it.
 - **agents** — registration, last-seen, version (phase 2).
 - **cluster_indexes** — the dimension half of the snapshot series: cluster / db /
   collection / index, and the `spec` it was seen in. One row per distinct *shape*,
-  keyed by a generated `spec_digest` (`md5(spec::text)`, which Postgres can compute
-  because jsonb stores its keys sorted), so a rebuilt index gains a row instead of
-  overwriting one and older snapshots stay joined to the shape they were taken
-  under.
+  keyed by a generated `spec_digest` (`sha256(spec::text)`, which Postgres can
+  compute because jsonb stores its keys sorted), so a rebuilt index gains a row
+  instead of overwriting one and older snapshots stay joined to the shape they
+  were taken under. sha256 rather than md5, and not for secrecy: a collision here
+  silently MERGES two index shapes into one dimension row, so every snapshot of
+  one would be reported under the other's spec — md5's failure is reachable by
+  construction and silent when it lands, which is the wrong trade against 32
+  extra bytes on a table holding a few hundred rows.
 - **security_events** — the owner-level acts: authentication, membership, and what
   was done to a cluster's access (§10.6). Per org, cluster nullable, every foreign
   key `set null`, and no retention window.
 - **index_snapshots** — time series, and only the measurement: `index_id`, size,
   per-member ops, `hinted`, and the run bounds `capturedAt` / `lastSeenAt` /
   `observations`. See §11.2.
+- **workload_shapes** — one row per scanning query shape the create side has
+  seen, with the gate that declined to act on it (§8.3). Not a series and not
+  run-length encoded: the counters of a shape worth reporting move on every pass,
+  so what the row carries is `first_seen_at`, the newest reading and an
+  `observations` count, upserted in place. Keyed by a generated `shape_digest`
+  over the same canonical-jsonb trick `cluster_indexes` uses. `constants` — the
+  one field carrying customer values — is dropped on the way in (D128), and
+  retention prunes by `last_seen_at`.
+- **analysis_notes** — one row per cluster per producer: why a pass had nothing to
+  say (§6.2, D99). Both jsonb maps are keyed by whatever the writing pass called
+  its reasons, which is what let #432 add two collection counts to the WORKLOAD
+  row without a migration.
 
 ### 11.2 Storage is a function of change, not of cadence
 
@@ -2709,7 +2859,7 @@ state, the org switcher, sign out, and the nav rail.
 | `/app/clusters/new` | connecting a cluster, and its cluster quota | none — the quota reads the `org` the layout already warmed |
 | `/app/clusters/$clusterId` (layout) | the cluster's heading, its tabs, and its live-event subscription | `clusters`, to refuse an id this org does not own |
 | `/app/clusters/$clusterId` (index) | ROI, the index-footprint trend (§8.1), recommendations, parked indexes (§7.3.1), latency charts, node roster, per-collection footprint, activity | nine per-cluster keys |
-| `/app/clusters/$clusterId/indexes` | every index the cluster has: keys, flags, size, per-member usage, and whether a recommendation points at it (§8.2) | `cluster-indexes` (first page only) + `nodes` |
+| `/app/clusters/$clusterId/indexes` | every index the cluster has — keys, flags, size, per-member usage, whether a recommendation points at it (§8.2) — and below it every scanning query shape with the gate that declined to act on it (§8.3) | `cluster-indexes` + `nodes` + `cluster-workload` (first page of each) |
 | `/app/clusters/$clusterId/settings` | name, policy, mode, credential rotation, disconnect | `policy` + `databases` — the cluster's own row came with the layout |
 | `/app/settings` (layout) | the heading and three tabs | none |
 | `/app/settings` (index) | this org: name, plan, members, roles, invites, leave, delete | none — reads the `org` the layout warmed |
@@ -2783,6 +2933,7 @@ invalidations that move every page of it at once:
 | `latency-series` | `getLatencySeries` | nothing a user does — a landed collect |
 | `collections` | `getCollections` | nothing a user does — a landed collect |
 | `cluster-indexes` | `getClusterIndexes` | a landed collect; and any pass that moves a recommendation, because the last column says whether one points at each index |
+| `cluster-workload` | `getClusterWorkload` | the create-side pass, which is where every shape's outcome is decided — not the collect |
 | `policy` | `getPolicy` | saving the policy form |
 
 `router.invalidate()` appears nowhere in `apps/web/src`.
@@ -3279,8 +3430,8 @@ the *first* box changes and clears a mismatch the reader has already fixed.
 **TanStack Table for the logic, the same shadcn primitives for the markup.** The
 three tables that were on the dashboard — recommendations, per-collection
 footprint, and the audit trail — were `<table>` markup with the rows mapped inline.
-The index inventory (§8.2) is the fourth, and it was written against this from the
-start. No sorting, no
+The index inventory (§8.2) and the scanning workload (§8.3) are the fourth and
+fifth, and both were written against this from the start. No sorting, no
 filtering, a header row that had to be kept in step with the body's by hand, and a
 379-line route that was mostly cells. A cluster with fifty recommendations arrived
 in whatever order the api returned them, which is the one order nobody wants.
@@ -3296,6 +3447,7 @@ components/app/recommendations-table.tsx   column defs + the per-state action
 components/app/collections-table.tsx       column defs + the two-read row merge
 components/app/activity-table.tsx          column defs
 components/app/index-table.tsx             column defs + the per-engine flag wording
+components/app/workload-table.tsx          column defs + the ESR line and the outcome tooltip
 ```
 
 #### v9, not the v8 shadcn documents
