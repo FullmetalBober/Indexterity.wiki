@@ -1044,9 +1044,46 @@ the build harms performance, drop it.
 A rejected index is written to `index_cooldowns` from three places: the observe
 gate when hiding it slowed reads, the post-build watch when building it slowed
 writes, and `recordManualVeto` when an owner cancels a pending drop or undoes a
-completed one (90 days). The row carries the writer's own sentence for *why*,
-how many times the index has now regressed, and the date the engine may propose
-it again.
+completed one. The row carries the writer's own sentence for *why*, how many
+times the index has now regressed, and the date the engine may propose it again —
+or a NULL there, which means never.
+
+**Two roads in, and they are different decisions (D136).**
+
+The engine's road is its own evidence, so it escalates and it lets go. One
+observe window for a first regression, doubling per repeat, capped — 30 / 60 /
+120 / 240 / 365 days at the default window, where it used to be a linear 3x·n
+from 90. Note the direction of that change: the cap arrives before the doubling
+overtakes the old line, so the new curve is **lower at every step**. The engine
+retries sooner and never parks an index for more than a year on its own.
+
+One window is a floor rather than a preference. The evidence for a drop is a
+usage history, and the reason it failed is that something used the index during
+the window — so retrying inside another window re-runs the same experiment
+against the same workload, hiding somebody's index again to learn what was
+already learnt.
+
+What holds a repeat offender down is not the park alone. `regressionWeight`
+(§6.x) docks the confidence score by the same count and fades it over the same
+span, so a twice-regressed index comes back eligible and still scores too low to
+auto-apply. Both read the curve from `analysis/cooldown.ts` rather than each
+restating it, or the fade would describe a window nobody was granted.
+
+The human's road is a question, not a default. Cancelling a drop asks how long to
+leave the index alone: a number of days, pre-filled with what the engine would
+pick for its own first retry, or **never**. It used to be a flat 90 days that was
+neither shown nor chosen. Never is stored as a null `until` and not a distant
+date, because never is not a very long time — a sentinel would eventually pass
+and the index would become eligible on a day nobody picked.
+
+**And there is a way out.** `clearCooldown`
+(`POST /clusters/{id}/cooldowns/clear`) un-parks an index from the Parked panel.
+It is a DELETE of the row rather than an expiry backdated to now, which matters
+because `regression_count` lives on that row and feeds both the escalation and
+the score penalty: backdating would make the index eligible again while still
+docking it for regressions the owner has just said to forget. Keyed on the
+namespace triple rather than a row id, which is also what lets an owner clear a
+collection-level park (#282), whose index name is the empty sentinel.
 
 For a long time nothing read it back (#159). The engine consulted it —
 `activeCooldownKeys` is what keeps a regressed index out of the next pass — but
@@ -1060,9 +1097,10 @@ rendered the same.
 **Parked** panel on the cluster page. Three things it gets right on purpose:
 
 - **Read standalone, never joined to `recommendations`.** A cooldown outlives its
-  cause — a manual veto parks the index for 90 days and the recommendation that
-  was cancelled is a row the next classify pass rewrites or retention prunes. A
-  join would silently drop exactly the longest-standing entries.
+  cause — a manual veto parks the index for as long as the owner said, and the
+  recommendation that was cancelled is a row the next classify pass rewrites or
+  retention prunes. A join would silently drop exactly the longest-standing
+  entries.
 - **`active` is computed on the api's clock**, not the browser's, and the
   headline count comes from the api rather than from `parked.length`. A laptop an
   hour behind must not be able to draw a parked index as eligible.
