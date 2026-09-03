@@ -1671,7 +1671,8 @@ trust cost for a read that was *transient*.
 Persisting the same values into our control-plane postgres is a different
 question with a different answer. The page has no use for a literal — it shows
 the shape an index would have to cover — so the values go on being used in memory
-to derive a partial-index candidate and are never written. `storedShapeOf`
+to derive a partial-index candidate — where the engine can build one from them
+(§9.2, `partialIndexFromConstants`) — and are never written. `storedShapeOf`
 constructs the stored object field by field rather than spreading the shape,
 which is what makes that structural rather than a filter somebody could forget,
 and an integration assertion queries on literals and checks they are absent from
@@ -1831,6 +1832,7 @@ pasted connection string is detected from its scheme
 | Scoped user | `createRole` + `createUser` | `CREATE LOGIN/USER` + `VIEW SERVER STATE` + `VIEW DATABASE STATE` + `ALTER` per schema (§9.3) | `CREATE ROLE` + `pg_monitor` + CONNECT + USAGE — **analysis only.** There is no index DDL grant to add: only a table's owner may alter its indexes (`GRANT ALL` and pg 17's `MAINTAIN` both refuse), and an owner can read the table |
 | Server health | `serverStatus` counters | `sys.dm_os_performance_counters` + `sys.dm_os_waiting_tasks`, on different thresholds (§9.3) | `pg_stat_user_tables` scans, `temp_files` for `scanAndOrder` (understates, never overstates), `pg_stat_activity` lock waits, and `shared_buffers` for `residentMb` — which is **not** resident memory |
 | Age-based purge | recurring `deleteMany({ts: {$lt}})` in the profiler | recurring `DELETE … WHERE ts < …` in Query Store plans (§9.3) | `pg_stat_statements` DELETE shapes |
+| Partial index from a shape's constants | the recommender's `{field: literal}` map **is** a `partialFilterExpression` — proposed and built | filtered index; the executor builds one only from the `{definition}` T-SQL read off `sys.indexes`, so `partialIndexFromConstants: false` and the constants stay keys (#452) | `WHERE`; the executor builds one only from the `{sql}` its collector read, and an unrecognised shape yields a **full** index — so `false`, and the constants stay keys |
 
 ### 9.2 Capability flags
 
@@ -1855,6 +1857,23 @@ check a flag instead of assuming MongoDB semantics deep in the pipeline:
   analysis-only**. That is not an unfinished piece — the engine has no grantable
   index privilege at all, so a role that could apply could also read, and
   applying takes the owner's own connection string instead. §9.4.
+- **`partialIndexFromConstants`** — whether the recommender may turn a shape's
+  constant equality predicates into a partial-index candidate (`…_partial`).
+  The `{field: literal}` map it derives is MongoDB's `partialFilterExpression`
+  as it stands, so **MongoDB is true**. The SQL engines build a partial index
+  only from the predicate their own collector read back (`{definition}` on SQL
+  Server, `{sql}` on PostgreSQL) — exact for a restore or a re-order, and nothing
+  they can do with the map — so **both are false** and the recommender keeps
+  those columns as index keys, the candidate a shape without constants produces
+  anyway. Gates the suggestion, not the build. Read through
+  `openClusterSession`'s `canPartial`, like `canHide`. Before the flag existed
+  the SQL Server executor refused the map as an *unsupported server version*
+  and blocked a production cluster as "wrong major" (#452, D137); a refusal is
+  now `IndexBuildRefusedError`, which `jobs/create.ts` records against the row
+  (`REJECTED`, `refused: …` in its history) before building the next one.
+  Translating the map into a `WHERE` is a feature with its own questions — the
+  predicate's types must match the column's for the optimizer to use a
+  filtered index, and a parameterised plan never picks one — and is not done.
 
 ### 9.4 The PostgreSQL adapter
 
