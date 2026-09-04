@@ -1560,6 +1560,21 @@ pages, so rows would appear twice. Where it landed comes back as `offset`/`limit
 beside `total`, so the control follows the rows instead of insisting on a page
 that is gone.
 
+**The request is the cache key, and the previous page stays on screen while the
+next is out (D139).** Each page, size, order and search is its own entry —
+`["cluster-indexes", id, page]` with the request object whole (§14.2) — so
+stepping back to a page already seen is a cache hit, and the route's loader warms
+`firstPage()` of the same view constant the component reads, or its warm-up would
+land in an entry nobody reads and the tab would outline on every SSR. A new entry
+starts empty, which would make every click and every keystroke in the search box
+swap the table for skeleton rows (and the table disables the box while pending, so
+a reader could type one letter): the paged reads keep the page before the one
+asked for as placeholder data (`keepPreviousData`), the hook says so
+(`PagedRead.placeholder`), the footer lights the REQUESTED page until the served
+one arrives, and the body dims rather than outlines. This all dates from #455,
+which found that offset paging had never worked in a shipped build: the key was
+the last of three hand copies of the request, and every suite was green.
+
 **The sort and the filter are the api's too, because the paging is (D135).**
 Paging on the server and sorting in the browser cannot both be true at once: the
 server chooses which hundred rows arrive, so a header that reorders those hundred
@@ -1753,10 +1768,11 @@ Ranked by documents walked per week, descending, because this is a list of
 problems rather than an inventory: the worst are the answer. The sort key is
 `coalesce(weekly_docs_examined, -1)`, which does two things — Postgres sorts
 nulls FIRST under `desc`, so the one row whose cost nobody measured would
-otherwise head a page ranked by cost, and making the key total is what lets the
-keyset cursor be a plain number rather than a nullable one that a
-null-propagating tuple comparison would drop every unmeasured shape after. Same
-reasoning as `orNull` in the collections table.
+otherwise head a page ranked by cost, and making the key total is what offset
+paging needs (D133): the sort is `(coalesce(...) desc, id)`, and under a partial
+order one row could appear on two pages of a single browse where the keyset
+cursor this replaced merely stalled. Same reasoning as `orNull` in the
+collections table.
 
 A `declinedOnly` filter is the page's own question, expressed as
 `outcome <> 'proposed'` rather than a list of the declining outcomes, so a gate
@@ -3250,9 +3266,18 @@ and a button greyed out by a stale count would be a lie in the other direction.
 **TanStack Query owns every read and every write, and there is one key per api
 call.** The table below is a representative slice rather than the whole set —
 `listClusterEvents` is not in it because it is the stream that *invalidates*
-(§14.9) and caches nothing, and `cluster-indexes` carries its filter and cursor
-IN the key, so it also has a prefix helper (`clusterIndexesAll`) for the
-invalidations that move every page of it at once:
+(§14.9) and caches nothing, and the two paged reads carry the WHOLE request in
+the key — `["cluster-indexes", id, page]`, where `page` is offset, limit, sort,
+direction, filter and namespace scope — so each has a prefix helper
+(`clusterIndexesAll`, `clusterWorkloadAll`) for the invalidations that move every
+page at once. The request object itself rather than its members spelled out, and
+the type is the contract's own input minus the cluster (D139): the written-out
+list stayed on the pre-#445 keyset cursor for three releases, so every page, size,
+order and search of one cluster hashed to a single entry and the footer snapped
+back to page one on every click (#455). TanStack Query does not refetch when only
+the `queryFn` changes under an unchanged key, and `hashKey` sorts an object's keys
+and drops undefined members, so the object is canonical and there is no second
+list to fall behind:
 
 | key | endpoint | invalidated by |
 |---|---|---|
