@@ -650,6 +650,20 @@ exclusion constraint then rejects mid-collect. The queue is keyed per task as we
 as per cluster so the five-minute probe never waits behind a collect walking ten
 thousand collections.
 
+**A running pass is not re-keyed** (#454, D138). The clearing quoted above has a
+second half the migration does not mention: `add_jobs` also sets the locked job's
+`attempts` to its `max_attempts`, so a pass that was still running when its key
+came round again had spent every retry it had — if it then failed it was not
+retried, and if the worker died under it nothing failed it, so the row sat dead
+with no error text and no owner alert. Thirty-eight such rows accumulated on the
+production deploy in a week, thirty-seven of them silent, most on the cluster
+whose passes ran longest. The dispatcher now reads which `<task>:<clusterId>` jobs
+are locked (one query per dispatch, `runningPasses` in `jobs/dispatch.ts`) and
+lets a running pass stand for the tick instead of adding behind it. The
+collect-chained `classify` and `suggest` are enqueued the same way — keyed,
+queued per cluster, five attempts — so a chased suggest dedupes against the hourly
+one rather than running beside it with the library's twenty-five retries.
+
 **The change-window floor moved to hours with it.** `inferChangeWindow` required
 three *intervals* of evidence per bucket, which meant three days only while a
 collect happened every 6h and each six-hour bucket therefore saw one interval a
@@ -1268,9 +1282,23 @@ wrong, because the counters it compares are **cumulative since mongod started**.
   (default five minutes, matching the tick) bounds `collect`, `classify`,
   `suggest` and `probe`; a pass that outruns it is abandoned under the
   `TIMED_OUT` reason and retried on the next tick rather than immediately. It
-  frees the worker slot rather than cancelling the query — with
-  `WORKER_CONCURRENCY` at 1, a pass that cannot finish otherwise keeps the whole
-  fleet queued behind it, which is what it was found doing in production.
+  frees the worker slot — with `WORKER_CONCURRENCY` at 1, a pass that cannot
+  finish otherwise keeps the whole fleet queued behind it, which is what it was
+  found doing in production — **and, since #454, cancels what the pass had
+  running** where the driver registered a way to. `engine/inflight.ts` carries a
+  per-pass registry in AsyncLocalStorage; the SQL Server connection registers
+  `request.cancel` around every statement, and `runClusterTask` abandons the
+  registry on any failure before classifying it. Without that, a budget only
+  stopped the await: the Prod MSSQL collect's Query Store scans ran on for the
+  driver's fifteen-minute request timeout, the next pass found all four pooled
+  sockets busy, and tarn — the pool under node-mssql — gave up after its
+  default 30 s with "operation timed out for an unknown reason", which landed in
+  the nameless ERROR bucket and was retried five times against the same full
+  pool. The acquire timeout is now set to the statement budget on purpose, and
+  that wording maps to `PoolExhaustedError`, classified with the budget as
+  `TIMED_OUT`. MongoDB and PostgreSQL statements are not cancelled yet — both
+  need a second connection to do it (`killOp`, `pg_cancel_backend`) — and run to
+  their own timeouts. D138.
   **`apply` and `finalize` are excluded on purpose**: they change indexes and
   write rollback tokens, and a large build legitimately runs for tens of minutes,
   so a build is never cut off this way.
@@ -1824,9 +1852,9 @@ pasted connection string is detected from its scheme
 | Usage stats | `$indexStats` | `sys.dm_db_index_usage_stats` (reads = seeks+scans+lookups) | `pg_stat_user_indexes.idx_scan` |
 | Counter start (`since`) | `accesses.since`, per member | `sqlserver_start_time` + the ops-went-backwards rule (§9.3) | `stats_reset`, falling back to `pg_postmaster_start_time()` — a **crash NULLs `stats_reset`** rather than restamping it, so null is ambiguous and the postmaster time is the floor under both |
 | Sizes + row counts | `$collStats storageStats` | `sys.dm_db_partition_stats` | `pg_relation_size` / `pg_stat_user_tables` |
-| Read/write latency | `$collStats latencyStats` | Query Store runtime stats, attributed per table by plan-XML match | `pg_stat_statements` aggregated per table, attributed **by text** — no plan store exists and the view carries no relation column. The weakest signal in the product, and tolerable only because consumers compare it against itself and the read-latency gate does not run on this engine |
+| Read/write latency | `$collStats latencyStats` | Query Store runtime stats, attributed per table by plan-XML match — **once per database** since #454: each plan's tables are read off its XML once and remembered by `(plan_id, query_plan_hash)`, so a warm collect is three numeric reads a database where it was two whole-store scans a table (measured: the XQuery alternative cost 21 s a database, D138) | `pg_stat_statements` aggregated per table, attributed **by text** — no plan store exists and the view carries no relation column. The weakest signal in the product, and tolerable only because consumers compare it against itself and the read-latency gate does not run on this engine |
 | Workload shapes | `$queryStats` / profiler | Query Store plan XML — structured predicates, sorts, embedded missing-index suggestions (§9.3) | `pg_stat_statements` normalized SQL, **parsed**. Refuses joins, subqueries, CTEs, `OR` and expression predicates rather than guessing: a wrong shape becomes an index somebody pays for |
-| Hinted indexes | `hint()` in `$queryStats` | `WITH (INDEX(…))` in statement texts + forced Query Store plans | none. Core has no hint syntax, and `pg_hint_plan`'s lives in a comment `pg_stat_statements` normalizes away |
+| Hinted indexes | `hint()` in `$queryStats` | `WITH (INDEX(…))` in statement texts + forced Query Store plans, read once per database (#454) | none. Core has no hint syntax, and `pg_hint_plan`'s lives in a comment `pg_stat_statements` normalizes away |
 | Reversible hide | `collMod hidden: true` | `ALTER INDEX … DISABLE` (undo = `REBUILD`; §9.3) | **none available.** `hypopg_hide_index` hides only from non-executing `EXPLAIN` (measured); clearing `pg_index.indisvalid` works but needs superuser and cannot be delegated. `hideIndexes: false` |
 | Online create | `createIndex` | `WITH (ONLINE = ON)` where the edition has it | `CREATE INDEX CONCURRENTLY` — and its failure leaves an **invalid index** the planner ignores while writes still maintain it, which nothing cleans up but the executor |
 | Scoped user | `createRole` + `createUser` | `CREATE LOGIN/USER` + `VIEW SERVER STATE` + `VIEW DATABASE STATE` + `ALTER` per schema (§9.3) | `CREATE ROLE` + `pg_monitor` + CONNECT + USAGE — **analysis only.** There is no index DDL grant to add: only a table's owner may alter its indexes (`GRANT ALL` and pg 17's `MAINTAIN` both refuse), and an owner can read the table |
