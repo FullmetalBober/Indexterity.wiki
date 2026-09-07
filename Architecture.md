@@ -1317,6 +1317,26 @@ wrong, because the counters it compares are **cumulative since mongod started**.
   write rollback tokens, and a large build legitimately runs for tens of minutes,
   so a build is never cut off this way.
 
+  **An abandoned pass says WHERE it spent its time** (#466, D143). Until 0.19.1
+  the block, the owner's mail and the log line all carried one sentence — "ran
+  past its 5 minutes budget and was abandoned" — and none of them said which part
+  of the pass was slow. That cost a release: #461 cut the SQL Server collect from
+  ~1,100 statements to ~78 and the tunnelled production cluster still timed out,
+  with nothing to read but the same sentence. `engine/phases.ts` is a per-pass
+  registry in AsyncLocalStorage on the same terms as `inflight.ts`, timing the
+  per-database boundaries of `collectSnapshots` and, on SQL Server, splitting the
+  Query Store catalog read from the plan-XML read — same statement count, nothing
+  like the same cost over a tunnel. The breakdown goes to all three readers,
+  because only one of them gets the mail:
+
+      the collect pass ran past its 5 minutes budget and was abandoned —
+      queryStore:planXml 241s/13, indexesByCollection 28s/13, per-collection 9s/362
+
+  **A phase that has not finished counts, and says so.** A budget abandons a pass
+  mid-flight, so the phase running when the clock ran out has not been left — and
+  it is the most useful line in the report. Counting only completed phases left
+  the slow loop out of every report it mattered in.
+
     **The pass is recorded because the banner used to guess it** (#408). Every
   reason was worded as collection, which is harmless for the five dial failures —
   they stop every pass alike — and wrong for `ERROR`, the one reason a pass lands
@@ -1901,6 +1921,14 @@ deployment's Prod MSSQL cluster is 13 databases and **362 tables** reached over
 WireGuard; three statements a table is 1,086 a collect, and that collect stopped
 fitting in its five-minute budget and collected nothing for 19 hours. The MSSQL
 *Dev* cluster is larger by index count and fine — it is dialled directly.
+
+**This did not make the tunnelled collect fit** (D141 revised, D143). The
+statement count fell 27× and the pass still timed out; the fleet's own comparison
+then showed why — the DIRECT MSSQL cluster of nearly the same size (12 databases,
+334 tables) collects on every tick where the tunnelled one never does. So the
+cost is the tunnel and not the round trips, and "a collect costs its round trips"
+is true of the reads this removed and too narrow as a general claim. Which of the
+two it is now measurable rather than arguable: see the phase report above.
 
 All five are optional port members, SQL Server's alone: `collectSnapshots` and
 the probe use them where they exist and the per-collection reads where they do
