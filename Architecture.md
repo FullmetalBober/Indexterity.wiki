@@ -1337,6 +1337,22 @@ wrong, because the counters it compares are **cumulative since mongod started**.
   it is the most useful line in the report. Counting only completed phases left
   the slow loop out of every report it mattered in.
 
+  **What it found first** (#470, D144). Within minutes of deploying: `collect:
+  latencyByCollection 279s/9 (still running), queryStore:planXml 268s/1 (still
+  running), hintedByCollection 6s/8, queryStore:catalog 5s/9`. Not round trips —
+  the numeric catalog read is five seconds across nine databases — but **bytes**,
+  in one database, where eight finished inside the remaining eleven seconds.
+
+  The mechanism is an interaction between two correct changes. `planAttributions`
+  wrote its result once, after its chunk loop; a pass abandoned mid-loop has every
+  statement it registered cancelled (#454), so the loop throws and the write never
+  runs. **The cache that makes this affordable could only be written by a read
+  that completes, and that read never could.** Sessions are pooled per cluster, so
+  its lifetime was never the defect — the write was all-or-nothing and the "all"
+  was unreachable. Progress is remembered per chunk now, and `PLAN_FETCH_CHUNK`
+  drops from 500 to 50 because the chunk is the unit an abandonment destroys and
+  500 plans of showplan XML is a unit that may not land at all on that link.
+
     **The pass is recorded because the banner used to guess it** (#408). Every
   reason was worded as collection, which is harmless for the five dial failures —
   they stop every pass alike — and wrong for `ERROR`, the one reason a pass lands
