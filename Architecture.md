@@ -1214,6 +1214,24 @@ wrong, because the counters it compares are **cumulative since mongod started**.
   failed send hands most of the window back — the stamp is moved to five minutes
   from now — so an SMTP fault delays the alert rather than losing it, while the
   claim itself stays taken and two ticks still cannot both mail.
+- **What the analysis passes READ is a cost too** (#474, D145). `classify` is
+  chased by every collect, so it runs hourly per cluster and reads the whole
+  retained window of `latency_samples` and `index_snapshots` back each time. Two
+  habits made that far more expensive than it needed to be, and the hosted
+  deployment's Neon transfer bill — 4 GB in thirteen days against a 68 MB
+  database — is what surfaced them. A `select()` with no projection shipped
+  thirteen columns where ten were used, and the three spare ones (`id`,
+  `cluster_id`, the generated `span`) were half the bytes. And the join onto
+  `cluster_indexes` re-shipped each index's `database`, `collection`,
+  `index_name` and `spec` once per snapshot — 475 kB of dimension rows arriving
+  as 12 MB, an average of 27.6 copies each — which undoes on the wire exactly
+  what that table exists to avoid in storage. Both fixed: 36 MB to 21 MB on a
+  full pass. **The dimensions are fetched by the ids the snapshots reference**
+  rather than by cluster, because the join's only condition was on the id and
+  reading by cluster would silently add one. What remains is `perMember`, 15 MB
+  of the 21 MB, which is load-bearing — the counter-restart rule compares each
+  member's `ops` and `since` across runs.
+
 - **Visibility.** `cluster.lastCollectedAt` feeds a staleness badge, so figures
   from before a gap cannot read as current — and since D112 the cluster row also
   carries WHY the gap exists. Staleness alone was not enough: a paused schedule,
