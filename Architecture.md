@@ -1219,11 +1219,25 @@ wrong, because the counters it compares are **cumulative since mongod started**.
   carries WHY the gap exists. Staleness alone was not enough: a paused schedule,
   a cluster with nothing left to collect and a cluster nobody can reach all
   produce the same badge, so the one that needs somebody read as the two that do
-  not. `runClusterTask` writes `blocked_reason`, `blocked_since`,
-  `blocked_detail` and `blocked_task` where it already records the outcome metric,
-  clears them on any pass that gets through, and the dashboard draws a destructive
-  badge plus a banner naming the reason, how long, the failure in its own words,
-  and what to do about it.
+  not. `runClusterTask` writes a `cluster_blocks` row where it already
+  records the outcome metric — the reason, the sentence, and when the condition
+  started — and the dashboard draws a destructive badge plus a banner naming the
+  reason, how long, the failure in its own words, and what to do about it.
+
+  **One row per PASS, and a pass that gets through clears only itself** (#462,
+  D142). This was four columns on `clusters`, which is one slot for six passes:
+  the later failure overwrote the earlier one, and any pass that finished cleared
+  the lot. Measured on the hosted deployment on 2026-09-07 — a `collect` that had
+  been timing out for 19 hours, and all four clusters reading as healthy, because
+  the five-minute `probe` beside it kept succeeding and kept clearing the row. The
+  diagnosis was made, written down, and then erased by an unrelated success, which
+  is worse than the absence D112 was written for: it asserts health rather than
+  saying nothing. The key is `(cluster_id, task)`, `markUnblocked` takes the pass
+  that ran, and `since` keeps its own clock per pass — so a probe timing out for
+  five minutes and a collect unreachable since Tuesday are two facts with two
+  durations. The cluster's `blocked` field is a LIST, longest-standing first: the
+  page draws a banner each, and the heading keeps one badge for the oldest,
+  because at that altitude the question is whether the cluster works.
 
   **"Unreachable" is established at the boundary that dialled, not read off a
   message** (#420, D122). The predicate used to match Node's socket-level codes
@@ -1865,9 +1879,9 @@ pasted connection string is detected from its scheme
 
 | Port concept | MongoDB | SQL Server | PostgreSQL |
 |---|---|---|---|
-| Usage stats | `$indexStats` | `sys.dm_db_index_usage_stats` (reads = seeks+scans+lookups) | `pg_stat_user_indexes.idx_scan` |
+| Usage stats | `$indexStats` | `sys.dm_db_index_usage_stats` (reads = seeks+scans+lookups), **once per database** since #461 — and once per database per REPLICA, where it was once per table per replica |  `pg_stat_user_indexes.idx_scan` |
 | Counter start (`since`) | `accesses.since`, per member | `sqlserver_start_time` + the ops-went-backwards rule (§9.3) | `stats_reset`, falling back to `pg_postmaster_start_time()` — a **crash NULLs `stats_reset`** rather than restamping it, so null is ambiguous and the postmaster time is the floor under both |
-| Sizes + row counts | `$collStats storageStats` | `sys.dm_db_partition_stats` | `pg_relation_size` / `pg_stat_user_tables` |
+| Sizes + row counts | `$collStats storageStats` | `sys.dm_db_partition_stats`, **once per database** since #461 |  `pg_relation_size` / `pg_stat_user_tables` |
 | Read/write latency | `$collStats latencyStats` | Query Store runtime stats, attributed per table by plan-XML match — **once per database** since #454: each plan's tables are read off its XML once and remembered by `(plan_id, query_plan_hash)`, so a warm collect is three numeric reads a database where it was two whole-store scans a table (measured: the XQuery alternative cost 21 s a database, D138) | `pg_stat_statements` aggregated per table, attributed **by text** — no plan store exists and the view carries no relation column. The weakest signal in the product, and tolerable only because consumers compare it against itself and the read-latency gate does not run on this engine |
 | Workload shapes | `$queryStats` / profiler | Query Store plan XML — structured predicates, sorts, embedded missing-index suggestions (§9.3) | `pg_stat_statements` normalized SQL, **parsed**. Refuses joins, subqueries, CTEs, `OR` and expression predicates rather than guessing: a wrong shape becomes an index somebody pays for |
 | Hinted indexes | `hint()` in `$queryStats` | `WITH (INDEX(…))` in statement texts + forced Query Store plans, read once per database (#454) | none. Core has no hint syntax, and `pg_hint_plan`'s lives in a comment `pg_stat_statements` normalizes away |
@@ -1876,6 +1890,26 @@ pasted connection string is detected from its scheme
 | Scoped user | `createRole` + `createUser` | `CREATE LOGIN/USER` + `VIEW SERVER STATE` + `VIEW DATABASE STATE` + `ALTER` per schema (§9.3) | `CREATE ROLE` + `pg_monitor` + CONNECT + USAGE — **analysis only.** There is no index DDL grant to add: only a table's owner may alter its indexes (`GRANT ALL` and pg 17's `MAINTAIN` both refuse), and an owner can read the table |
 | Server health | `serverStatus` counters | `sys.dm_os_performance_counters` + `sys.dm_os_waiting_tasks`, on different thresholds (§9.3) | `pg_stat_user_tables` scans, `temp_files` for `scanAndOrder` (understates, never overstates), `pg_stat_activity` lock waits, and `shared_buffers` for `residentMb` — which is **not** resident memory |
 | Age-based purge | recurring `deleteMany({ts: {$lt}})` in the profiler | recurring `DELETE … WHERE ts < …` in Query Store plans (§9.3) | `pg_stat_statements` DELETE shapes |
+
+**Why "once per database" keeps appearing against SQL Server.** #454 batched the
+two Query Store reads because they were server WORK: each was a whole-store scan
+per table, ~830 a collect. #461 batched the three CATALOG reads —
+`sys.indexes`, `sys.dm_db_index_usage_stats`, `sys.dm_db_partition_stats` — for a
+different reason: they are cheap on a local socket and they are the entire budget
+through a tunnel, because what a tunnel charges for is round trips. The hosted
+deployment's Prod MSSQL cluster is 13 databases and **362 tables** reached over
+WireGuard; three statements a table is 1,086 a collect, and that collect stopped
+fitting in its five-minute budget and collected nothing for 19 hours. The MSSQL
+*Dev* cluster is larger by index count and fine — it is dialled directly.
+
+All five are optional port members, SQL Server's alone: `collectSnapshots` and
+the probe use them where they exist and the per-collection reads where they do
+not. MongoDB implements none, because `listIndexes`, `$indexStats` and
+`$collStats` are per-collection commands with no database-wide form and each is
+one cheap round trip anyway. The maps are keyed by `schema.table` — the string
+`listCollectionNames` returns — since an index name is unique per table and not
+per database, and the live suite holds each batched answer to the per-table
+answer for every table the fixture database has. D141.
 | Partial index from a shape's constants | the recommender's `{field: literal}` map **is** a `partialFilterExpression` — proposed and built | filtered index; the executor builds one only from the `{definition}` T-SQL read off `sys.indexes`, so `partialIndexFromConstants: false` and the constants stay keys (#452) | `WHERE`; the executor builds one only from the `{sql}` its collector read, and an unrecognised shape yields a **full** index — so `false`, and the constants stay keys |
 
 ### 9.2 Capability flags
@@ -4269,13 +4303,36 @@ so replicas do not duplicate it and logged at WARN per freed queue — reaching
 it means something died holding that queue, and the log line is the only trace
 left of it.
 
-The threshold stays the library's **four hours** rather than something tighter.
-It is a ceiling on how long a wedged queue stays wedged, and the other side of
-the trade is worse: a collect against a large cluster legitimately runs for
-minutes, and a reset that fires while its worker is still working hands the
-same job to a second one. The repair deliberately runs BEFORE the drain and
-outside the queue, not as a scheduled pass — the thing it repairs is the queue,
-so a pass would be one drain behind at best.
+The threshold is the library's **four hours** for anything unbudgeted, and
+three budgets — fifteen minutes by default — for the read-only passes that have
+one (#412, D118). Four hours is a ceiling on how long a wedged queue stays
+wedged, and the other side of the trade is worse where it applies: a large
+`apply` legitimately runs for tens of minutes, and a reset that fires while its
+worker is still working hands the same job to a second one. A BUDGETED pass
+cannot legitimately still be running past its own budget, which is what lets the
+shorter interval be safe.
+
+**The repair runs on the DISPATCH path, and ahead of the dispatch** (#460, D140).
+It used to be the first statement of `drainOnce`, which reads as "before the
+drain" and is not: drains are serialised through `drainChain`, and a drain that
+never returns is the normal state of a busy fleet — `runOnce` executes work
+enqueued during its own run to any depth, and the tick enqueues more every five
+minutes, so the same `runOnce` keeps going. Measured on the hosted deployment:
+one pool in flight for five hours, `pass:resetLocks` frozen for all five while
+`pass:scheduleProbe` advanced on every tick, and an orphaned `classify` queue
+lock standing the whole time. The repair was starved by a busy queue, which is
+the only condition it exists for; `enqueueDue` never was, because it runs on the
+caller's own path — and that is what made the two watermarks disagree and the
+diagnosis possible.
+
+Ahead of the dispatch rather than merely beside it, because since #454 the
+dispatcher reads `locked_at` to decide whether a pass is already running for a
+cluster and stands down if it is (D138). Correct while a pass is running; a
+deadlock when the lock is orphaned, since nothing re-adds the key and so nothing
+ever notices. Freeing it first means the tick that repairs the queue is the tick
+that re-dispatches what it was holding. It is still not a scheduled pass — the
+thing it repairs is the queue, so a pass would be one drain behind at best — and
+it still claims the five-minute occurrence so replicas do not duplicate it.
 
 With the SSE listener lazy (§14.9, D87) and no interval (`RUN_CRONJOB=false`),
 an idle api holds **no** postgres connection at all and issues no queries: a
