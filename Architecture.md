@@ -1355,6 +1355,18 @@ wrong, because the counters it compares are **cumulative since mongod started**.
   it is the most useful line in the report. Counting only completed phases left
   the slow loop out of every report it mattered in.
 
+  **Two things the phase report then found, in two days** (#470/D144, #478/D146).
+  First, the attribution cache could only be written by a read that ran to
+  completion, and on a tunnelled cluster that read never could: the write happened
+  once after the chunk loop, and an abandoned pass had its statements cancelled
+  before reaching it. Progress is remembered per chunk now. Second — and this is
+  the one that had survived two rounds of looking — the cache was an instance
+  field on a collector owned by a pooled session, and the pool closes a session
+  after **five idle minutes**. Not a restart: every five idle minutes. So it lives
+  in a module-level store keyed by a fingerprint of the connection string, which
+  is the identity the pool already dooms an entry on when credentials rotate,
+  bounded by an LRU because nothing discards it for us any more.
+
   **What it found first** (#470, D144). Within minutes of deploying: `collect:
   latencyByCollection 279s/9 (still running), queryStore:planXml 268s/1 (still
   running), hintedByCollection 6s/8, queryStore:catalog 5s/9`. Not round trips —
