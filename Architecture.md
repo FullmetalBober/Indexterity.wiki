@@ -1272,7 +1272,7 @@ wrong, because the counters it compares are **cumulative since mongod started**.
   failed send hands most of the window back — the stamp is moved to five minutes
   from now — so an SMTP fault delays the alert rather than losing it, while the
   claim itself stays taken and two ticks still cannot both mail.
-- **What the analysis passes READ is a cost too** (#474, D145). `classify` reads
+- **What the analysis passes READ is a cost too** (#474, D145). `classify` read
   the whole retained window of `latency_samples` and `index_snapshots` back on
   every pass, and it was chased by every landed collect — so hourly per cluster
   until D147 gave the chase its own cadence. Two
@@ -1290,6 +1290,70 @@ wrong, because the counters it compares are **cumulative since mongod started**.
   reading by cluster would silently add one. What remains is `perMember`, 15 MB
   of the 21 MB, which is load-bearing — the counter-restart rule compares each
   member's `ops` and `since` across runs.
+- **The latency half of that read is folded in postgres now** (#484, #485,
+  D148). D145 and D147 are both constant factors — bytes per row, and how often
+  the pass runs — and neither changes the fact that one pass costs
+  `O(retained history)`. `latency_samples` *is* that slope, and it is the table
+  that run-length-collapses **nothing** (76% for `index_snapshots`, 0% here), so
+  its read is one row per collection per collect for the length of the
+  entitlement.
+
+  What the analysis needs from it is two scalars per collection — hours the
+  collection served reads, and whether an observe window on it could finish —
+  and both are folds over consecutive readings, which `lag()` expresses exactly.
+  Measured on postgres 18 against the hosted deployment's shape extrapolated to a
+  full PRO entitlement (144 namespaces, hourly, 183 days, 632,448 rows, a 195 MB
+  table), with `explain (analyze, serialize text)`:
+
+  | | server time | serialized output |
+  |---|---|---|
+  | ten raw columns | 899 ms | 75,665 kB |
+  | the fold | 3,981 ms | 11 kB |
+
+  **The trade is named rather than glossed**: server time up about four times,
+  wire bytes down about 6,900 times, against a pass whose five-minute budget it
+  now uses 1.3% of. That is the right way round for a deployment that ran out of
+  network transfer and not out of CPU — and 601 ms of the old query's 899 was
+  postgres *serialising* the answer, which is the clearest statement of what was
+  being paid for. The remaining cost is the sort behind the window, not the
+  median: gaps are grouped to one row per distinct interval first, so on a steady
+  cadence that stage sees a handful of rows per namespace.
+
+  **The rules stay in `analysis/`.** The query produces `activeMs`, `elapsedMs`
+  and `drawableMs`; `activeHoursFrom` and `observationCanFinishFrom` decide what
+  they mean. So what is duplicated is arithmetic that can be cross-checked, not
+  thresholds that cannot — and it *is* cross-checked, by an integration test that
+  folds the same rows both ways and asserts exact equality over eight shapes (a
+  run, a hole, a counter restart, an even gap count that lands the weighted
+  median on its mean-of-two-middle branch, an idle collection, a lone reading).
+  Four deliberate mutations of the SQL were confirmed to fail it.
+- **`index_snapshots` keeps the entitlement window, and that is a refusal rather
+  than an omission** (#485, D148). The tempting reading of "bound the engine's
+  read by something other than the entitlement" is *read fewer days*, so the
+  gates were enumerated first — a gate quietly reading less than it thinks it
+  does is a wrong verdict with no symptom:
+
+  | gate | minimum evidence | summarisable |
+  |---|---|---|
+  | observation and span floors | counts and summed epoch spans | yes |
+  | the two gap checks | adjacency between consecutive runs | no |
+  | `counterEpochs` / `restartedBetween` | adjacent runs, member by member, on `ops` and `since` | no |
+  | `classifyUsage` | the whole series, because a cadence is only visible in it | no |
+
+  The last one settles it. A truncated history cannot see a cadence, so a monthly
+  job's index reads `FLAT_ZERO` — score 50, droppable, the most confident verdict
+  the engine has — where the full series reads `PERIODIC_ALIVE`, which is not
+  droppable at all. Wrong answer, *more* confident, on *less* evidence, and
+  nothing about the resulting finding looks unusual. That is D96's objection and
+  it stands. It is also the cheaper thing to be right about: `index_snapshots`
+  rows are proportional to how much the cluster **changes**, not to how long we
+  have watched.
+
+  Carried derived state — #484's primary framing — was not taken either. It needs
+  a new table, a retention interlock (D112's rule that retained-but-invisible is
+  invisible to `classify` too), and enough of the previous run held to compare
+  against for the restart rule, against a fold that keeps the analysis pure and
+  provably returns one row per collection.
 
 - **Visibility.** `cluster.lastCollectedAt` feeds a staleness badge, so figures
   from before a gap cannot read as current — and since D112 the cluster row also
