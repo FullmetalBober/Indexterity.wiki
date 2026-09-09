@@ -664,6 +664,64 @@ collect-chained `classify` and `suggest` are enqueued the same way — keyed,
 queued per cluster, five attempts — so a chased suggest dedupes against the hourly
 one rather than running beside it with the library's twenty-five retries.
 
+**How often `classify` is chased is its own number** (#482, #483, D147). It used
+to be chased by *every* landed collect, so at an hourly collect it re-derived an
+index-usage verdict once an hour per cluster — reading the whole retained window
+each time. That verdict is a claim about **weeks**: `minHistoryDays` is three and
+`minActiveHours` seventy-two, and the trust gate wants a long series precisely so
+"unused" means something. One more reading does not move it. Measured on the
+hosted deployment, which exhausted a 5 GB monthly network-transfer allowance
+against an 82 MB database: a full round across the fleet is ~13 MB, hourly,
+~310 MB a day against an allowance of ~165 MB. D145 cut what one pass ships from
+36 MB to 11 MB and was not enough — it cut bytes per row, not how often the pass
+runs.
+
+There are **two thresholds**, because a single interval cannot answer both
+questions:
+
+| the collect | interval | default |
+|---|---|---|
+| inserted at least one row — a counter moved, an index appeared | `CLASSIFY_MIN_INTERVAL_MS` | 6h |
+| inserted none; every row it touched was an extension | `CLASSIFY_IDLE_INTERVAL_MS` | 24h |
+
+The first is a **product** number said out loud: recommendations refresh four
+times a day rather than twenty-four. The five-minute read-pressure probe is
+untouched and is what makes that affordable — a missing index shows up as latency
+within minutes and chases `suggest` directly, so the signal that has to be fast
+still is. What slowed down is the re-derivation of a verdict about weeks.
+
+The second case looks skippable and **is not**, which is the part worth getting
+right. An idle cluster reports byte-identical counters, so its rows are extended
+rather than inserted (`jobs/runs.ts`) and there is genuinely no new evidence for a
+verdict to turn on. But an extension moves `last_seen_at` and increments
+`observations`, and that is exactly how an index idle since we first saw it
+eventually crosses those two floors and becomes proposable. A cluster left
+unclassified until its counters moved would never make that crossing, because
+nothing would have moved — the drop would be withheld forever with no symptom. So
+"nothing was learned" buys a longer interval, never an indefinite one, and
+`chaseNotBefore` clamps the ceiling to at least the floor so a misconfiguration
+cannot invert the rule.
+
+The claim lives in `worker_watermarks` under its own `chase:classify:<clusterId>`
+namespace — a compare-and-set, the same primitive the tick's own schedule uses
+(`jobs/classify-cadence.ts`). The reading is against the last **classify**, not
+the last collect, and that is what stops evidence which landed inside the floor
+being stranded: it is still unclassified, so the idle ceiling picks it up rather
+than it waiting for a change that may never come. A cluster with no stamp at all
+is due, so a freshly connected cluster's first collect classifies immediately.
+
+Saying any of this required `collectCluster` to stop returning `snapshots.length`.
+That number is how many snapshots the collect **saw** — every index on the cluster,
+every time — so a completely idle collect returned the same figure as one where
+every counter moved. It returns inserted-versus-extended counts now, summed across
+both series, because a moved latency counter is evidence even when no index
+counter moved: the activity gate reads it, and "the collection served reads and
+this index served none of them" is exactly the claim it licenses.
+
+`suggest` is deliberately **not** rate-limited with it, and a skipped chase is
+logged rather than silent — "no recommendations changed today" and "the pipeline
+stopped" must not read alike.
+
 **The change-window floor moved to hours with it.** `inferChangeWindow` required
 three *intervals* of evidence per bucket, which meant three days only while a
 collect happened every 6h and each six-hour bucket therefore saw one interval a
@@ -1214,9 +1272,10 @@ wrong, because the counters it compares are **cumulative since mongod started**.
   failed send hands most of the window back — the stamp is moved to five minutes
   from now — so an SMTP fault delays the alert rather than losing it, while the
   claim itself stays taken and two ticks still cannot both mail.
-- **What the analysis passes READ is a cost too** (#474, D145). `classify` is
-  chased by every collect, so it runs hourly per cluster and reads the whole
-  retained window of `latency_samples` and `index_snapshots` back each time. Two
+- **What the analysis passes READ is a cost too** (#474, D145). `classify` reads
+  the whole retained window of `latency_samples` and `index_snapshots` back on
+  every pass, and it was chased by every landed collect — so hourly per cluster
+  until D147 gave the chase its own cadence. Two
   habits made that far more expensive than it needed to be, and the hosted
   deployment's Neon transfer bill — 4 GB in thirteen days against a 68 MB
   database — is what surfaced them. A `select()` with no projection shipped
