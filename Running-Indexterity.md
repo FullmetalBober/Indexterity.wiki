@@ -409,6 +409,10 @@ collect; a reading that never repeats byte for byte folds nothing, and the table
 go back to a row per collect per index with no error and no log line. A ratio of
 extended to inserted near zero on an engine is that condition.
 
+One combination is expected today and the alert says so: `latency_samples` on
+MongoDB folds at 1.00x, because the fingerprint still carries a latency figure
+that Indexterity's own metadata reads move. Anything else firing there is news.
+
 **The endpoint has no auth**, which is why it is a second port instead of a route
 on the app. `metrics.prometheusRule.enabled=true` installs 19 alerts with the
 metrics, because a scrape endpoint nobody wrote queries against is a scrape
