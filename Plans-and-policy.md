@@ -13,7 +13,7 @@ defaults are where they are. The engine that acts on all of it is described in
 | `instantCreate` | build critical missing indexes without approval | off |
 | `observeWindowDays` | baseline bake time for a hidden index; scaled per index (below) | 30 |
 | `maxCollectionSizeBytes` | size ceiling for building new indexes | — |
-| `autoApplyScore` | the one auto-approval control: empty = you approve everything, `0` = everything auto-approves, `1`–`100` = a confidence floor. **70 is the suggested setting.** Advisories never auto-approve | empty |
+| `autoApplyScore` | the one auto-approval control: empty = you approve everything, `0` = everything auto-approves, `1`–`100` = a confidence floor. **70 is the suggested setting.** Advisories never auto-approve. The settings page says how many of *your* current findings a given number would approve — read that rather than guessing, because the scores are not evenly spread and two adjacent numbers can differ by a lot | empty |
 | `changeWindowStartHour` / `EndHour` | elective changes run only in this UTC window; safety rollbacks never wait | engine-chosen |
 
 ## Policy knobs (per organization)
