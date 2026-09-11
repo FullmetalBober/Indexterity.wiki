@@ -385,7 +385,7 @@ every process, and an install with nothing scraping it pays that for nobody. The
 chart can turn it on and install a ServiceMonitor per workload; compose has it on
 and publishes 9464 (api) and 9466 (web).
 
-Each answers for what only it can see, so scrape both. The five things a
+Each answers for what only it can see, so scrape both. The six things a
 service that drops other people's indexes has to be able to state:
 
 | question | metric |
@@ -395,14 +395,22 @@ service that drops other people's indexes has to be able to state:
 | how many drops are mid-observe | `indexterity_recommendations{state="HIDDEN"}` |
 | how often does the regression gate fire | `indexterity_regression_gate_decisions_total{verdict="regressed"}` |
 | what is the dead-letter rate | `rate(indexterity_job_runs_total{outcome="dead_letter"}[1h])`, backlog in `indexterity_jobs{state="dead_letter"}` |
+| is run-length storage still saving anything | `indexterity_evidence_writes_total{outcome="extended"}` against `{outcome="inserted"}`, by `engine` and `table` |
 
 An unreachable cluster is a *handled* condition — the tick is skipped and
 retried, nothing fails — so the queue counters cannot see it and
 `indexterity_cluster_task_runs_total{outcome=...}` is where the six ways a tick
 can end are told apart.
 
+The last row is a *saving* rather than a failure, and it is here because it
+stopped working once without anything noticing. `index_snapshots` and
+`latency_samples` write one row per distinct counter state rather than one per
+collect; a reading that never repeats byte for byte folds nothing, and the tables
+go back to a row per collect per index with no error and no log line. A ratio of
+extended to inserted near zero on an engine is that condition.
+
 **The endpoint has no auth**, which is why it is a second port instead of a route
-on the app. `metrics.prometheusRule.enabled=true` installs 18 alerts with the
+on the app. `metrics.prometheusRule.enabled=true` installs 19 alerts with the
 metrics, because a scrape endpoint nobody wrote queries against is a scrape
 endpoint nobody reads. `deploy/helm/indexterity/README.md` has the thresholds and
 the label-selector gotcha; what the dashboard server reports that the api cannot,
