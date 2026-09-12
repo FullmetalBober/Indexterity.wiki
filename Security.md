@@ -305,9 +305,21 @@ would be a real third rung and half the api asks the single question
 `requireOwner` asks — adding the rung without teaching every mutation about it
 would produce an admin who can remove people but not connect a cluster.
 
-Tenancy is not a filter someone can forget: every read is scoped by the active
-organization resolved once per request, and a cluster id that belongs to another
-org is a 404 rather than a 403.
+Tenancy is enforced per handler — the active organization is resolved once per
+request and passed into a query that filters on it — and a cluster id belonging
+to another org is a 404 rather than a 403, because whether an id exists in
+somebody else's account is not the caller's business.
+
+Per-handler enforcement is exactly the kind that a NEW route can forget, and a
+route that forgets still names an authorization level, still passes every test
+that drives it as the owner, and is a hole nothing announces. So the route
+surface is swept as a whole: every route on the contract with a path parameter
+is driven by an owner of a *different* organization, enumerated off the contract
+rather than from a list, and a new one fails the suite until somebody decides
+what a stranger should get. Writes must be refused outright; the reads that
+answer with an empty shape instead are held to returning byte-identical bodies
+for another org's cluster and for an id that never existed, so neither can be
+used to learn that the other is real.
 
 An organization can also **forbid holding credentials broader than the engine
 needs** — off by default, owner-only to change, enforced at both doors that store
