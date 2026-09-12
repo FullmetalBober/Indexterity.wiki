@@ -3319,7 +3319,16 @@ because run ends no longer line up across collections), `dynamicObserveDays`,
 in). Every threshold phrased as a count of samples reads `observations`, not the
 row count.
 - **recommendations** — type, target, rationale, safety class, usage class,
-  estimated savings, state.
+  estimated savings, state. `estimated_bytes_saved` is the index's size times the
+  number of nodes that HOLD a copy — a drop frees it on every data-bearing
+  member, not one. That count comes from `cluster_rosters`, excluding `mongos`,
+  and deliberately not from the usage reading: a reading speaks only for the
+  members that answered that pass, which is a property of the pass and not of the
+  index. On the production five-node cluster 18.1% of snapshot rows recorded a
+  partial reading, which used to swing the figure by up to 5x on an index whose
+  size had not moved a byte (#528). On a SHARDED cluster the sizes are already
+  cluster-wide sums, so multiplying still over-approximates by the shard count —
+  an acknowledged ceiling, unchanged.
 - **actions** — audit: what / when / who-or-policy, before/after, rollback token,
   result.
 - **roi_metrics** — freed bytes, throughput delta, index-count delta, per
