@@ -4723,7 +4723,10 @@ loaded, and it is what an operator reading a `CrashLoopBackOff` scrolls past.
 - Half-configured SMTP. A host with no credentials builds no transport, so the
   deployment sent nothing while every invitation, reset and emailed two-factor
   code reported success. Sending is still entirely optional: leaving `SMTP_HOST`
-  unset is how a deployment says so.
+  unset is how a deployment says so — and `indexterity_mail_sends_total`
+  `{outcome="disabled"}` counts what that costs, because "off on purpose" and
+  "off by mistake on an install that meant to send" look the same from every
+  other signal.
 - An unrecognised `SIGNUP_MODE`, `DEFAULT_ORG_PLAN` or `LOG_LEVEL`, each of which
   used to fall back to a default that looked deliberate.
 
@@ -4811,7 +4814,7 @@ what it sees:
 | the api | the web server |
 |---|---|
 | HTTP requests and durations by route *pattern* — never the resolved URL, or one series per cluster id; job outcomes and durations off graphile-worker's own events (`success` / `retry` / `dead_letter`) | document render time per route pattern, and every response including the ones the api never hears about |
-| Everything read from the control-plane database on collection: clusters, recommendations by state and type, queue depth per task, dead-letter backlog, age of the oldest unclaimed job; per-cluster tick outcomes, the unreachable-cluster count, regression-gate verdicts, drops executed | the api measured from the other end of the network (`status="unreachable"` when it never answered), which matters because the loaders swallow api failures into an empty panel |
+| Everything read from the control-plane database on collection: clusters, recommendations by state and type, queue depth per task, dead-letter backlog, age of the oldest unclaimed job; per-cluster tick outcomes, the unreachable-cluster count, regression-gate verdicts, drops executed; outbound mail attempts by purpose and outcome, including the sends a deployment with no transport silently dropped | the api measured from the other end of the network (`status="unreachable"` when it never answered), which matters because the loaders swallow api failures into an empty panel |
 
 Four decisions inside that are not obvious:
 
@@ -4886,11 +4889,12 @@ The chart ships them (`metrics.prometheusRule`, off by default like the
 ServiceMonitor since both need the Operator CRDs), grouped by the question they
 answer: is the schedule running, is work piling up, can we still reach the
 clusters, is the safety pipeline meaningful, is the control plane healthy, what are
-readers seeing. Thresholds are values; the stale-schedule windows are the crontab
+readers seeing, and does anything we say ever leave the building. Thresholds are
+values; the stale-schedule windows are the crontab
 in `jobs/runner.ts` plus room for one missed tick, so the two have to move
 together.
 
-Three of them are the reason this is in the chart rather than left to whoever
+Four of them are the reason this is in the chart rather than left to whoever
 deploys it, because the obvious rule is wrong:
 
 - **`increase()` cannot see a dead process.** When the pipeline stops, its series go
@@ -4906,6 +4910,16 @@ deploys it, because the obvious rule is wrong:
   readiness notices a lost database. A rising
   `indexterity_metrics_scrape_errors_total` does, and it fires with no traffic at
   all — which is when nobody would otherwise find out.
+- **`IndexterityMailFailing` is a ratio, not a count of refusals.** One rejected
+  recipient is a typo in an invite address, and a rule that pages on it is one an
+  operator learns to ignore; the threshold sits near 1, so it means the transport
+  is down for that channel rather than one address being bad. The deeper limit is
+  that no rule here can see a message the transport ACCEPTED and the recipient's
+  server then rejected — those count as `sent`, because acceptance is the
+  strongest claim the sending process can make. DMARC is the only thing that
+  reports them, which makes a `rua=` record at the sending domain part of
+  deploying this rather than an optional extra: a subdomain of a strict-DMARC
+  parent inherits `sp=reject`, and an inherited reject is silent.
 
 A rule with a typo installs cleanly and then never fires, which `helm lint` and
 `kubeconform` both accept, so CI renders the chart and runs `promtool check rules`

@@ -385,7 +385,7 @@ every process, and an install with nothing scraping it pays that for nobody. The
 chart can turn it on and install a ServiceMonitor per workload; compose has it on
 and publishes 9464 (api) and 9466 (web).
 
-Each answers for what only it can see, so scrape both. The six things a
+Each answers for what only it can see, so scrape both. The seven things a
 service that drops other people's indexes has to be able to state:
 
 | question | metric |
@@ -396,6 +396,7 @@ service that drops other people's indexes has to be able to state:
 | how often does the regression gate fire | `indexterity_regression_gate_decisions_total{verdict="regressed"}` |
 | what is the dead-letter rate | `rate(indexterity_job_runs_total{outcome="dead_letter"}[1h])`, backlog in `indexterity_jobs{state="dead_letter"}` |
 | is run-length storage still saving anything | `indexterity_evidence_writes_total{outcome="extended"}` against `{outcome="inserted"}`, by `engine` and `table` |
+| does anything we say ever leave the building | `indexterity_mail_sends_total{outcome="refused"}` and `{outcome="disabled"}` against the total, by `purpose` |
 
 An unreachable cluster is a *handled* condition — the tick is skipped and
 retried, nothing fails — so the queue counters cannot see it and
@@ -409,12 +410,25 @@ collect; a reading that never repeats byte for byte folds nothing, and the table
 go back to a row per collect per index with no error and no log line. A ratio of
 extended to inserted near zero on an engine is that condition.
 
-One combination is expected today and the alert says so: `latency_samples` on
-MongoDB folds at 1.00x, because the fingerprint still carries a latency figure
-that Indexterity's own metadata reads move. Anything else firing there is news.
+The mail row is the other one that is here because its failure looks like
+nothing. A deployment with no SMTP, a transport refusing every send, and a week
+where no cluster went wrong produce identical silence — no exception, no failed
+job, no empty panel — and `outcome="disabled"` is the branch that was invisible:
+sending is a no-op, the alert cooldown correctly treats it as settled because no
+retry could do better, and the mail is simply gone. Set
+`metrics.prometheusRule.mailRequired` on an install that means to send.
+
+**What none of it can see is a message the transport ACCEPTED and the recipient's
+server then rejected.** Those count as `sent`, because acceptance is the strongest
+claim the sending process can make — the rejection happens somewhere this
+deployment never hears about. The only thing that reports them is DMARC, so if
+you send from a subdomain of a strict-DMARC parent, publish a `_dmarc` record
+with a `rua=` address at the *sending* domain before the first send. An inherited
+`sp=reject` rejects silently: no bounce, no log line, and every alert, invite and
+password reset gone with nothing anywhere to say so.
 
 **The endpoint has no auth**, which is why it is a second port instead of a route
-on the app. `metrics.prometheusRule.enabled=true` installs 19 alerts with the
+on the app. `metrics.prometheusRule.enabled=true` installs 20 alerts with the
 metrics, because a scrape endpoint nobody wrote queries against is a scrape
 endpoint nobody reads. `deploy/helm/indexterity/README.md` has the thresholds and
 the label-selector gotcha; what the dashboard server reports that the api cannot,
