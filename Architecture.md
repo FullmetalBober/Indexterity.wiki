@@ -1337,8 +1337,20 @@ wrong, because the counters it compares are **cumulative since mongod started**.
   |---|---|---|
   | observation and span floors | counts and summed epoch spans | yes |
   | the two gap checks | adjacency between consecutive runs | no |
-  | `counterEpochs` / `restartedBetween` | adjacent runs, member by member, on `ops` and `since` | no |
+  | `counterEpochs` / `restartedBetween` | ~~adjacent runs, member by member~~ — a stored per-row flag since #534 | yes |
   | `classifyUsage` | the whole series, because a cadence is only visible in it | no |
+
+  The third row moved. What a run's counters MEAN — the activity across it, and
+  whether they restarted — is a fact about that run and the one before it, and
+  the collector holds both sides at write time. It stores them (`ops_delta`,
+  `ops_total`, `counters_restarted`, `counters_started_at`), so the reader no
+  longer reconstructs them and no longer needs `per_member` at all: 9,510 kB to
+  5,351 kB over 29,868 production rows, and every input to the epoch rule is now
+  a per-row value. `ops_total` is stored beside the delta because the window's
+  OLDEST run has no predecessor the window can see and is read in full on
+  purpose; a delta alone would quietly narrow that.
+
+  The LAST row has not moved, and it is still what settles the question.
 
   The last one settles it. A truncated history cannot see a cadence, so a monthly
   job's index reads `FLAT_ZERO` — score 50, droppable, the most confident verdict
