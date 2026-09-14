@@ -1338,9 +1338,19 @@ wrong, because the counters it compares are **cumulative since mongod started**.
   | observation and span floors | counts and summed epoch spans | yes |
   | the two gap checks | adjacency between consecutive runs | no |
   | `counterEpochs` / `restartedBetween` | ~~adjacent runs, member by member~~ — a stored per-row flag since #534 | yes |
-  | `classifyUsage` | the whole series, because a cadence is only visible in it | no |
+  | `classifyUsage` | the whole series, because a cadence is only visible in it | folded, never truncated |
 
-  The third row moved. What a run's counters MEAN — the activity across it, and
+  Two of the four rows moved, and the last one moved in a way worth stating
+  precisely: `classifyUsage` is still NOT truncatable, and the fold does not
+  truncate it. It reads the whole entitlement window and returns four numbers per
+  index — total looks, looks that saw the counters move, when the newest run
+  ended, and when the newest run that moved began. The cadence is computed over
+  every day the plan entitles, exactly as before; what stops crossing the wire is
+  a row per collect per index. Measured at **5,351 kB to 28 kB** over 29,892
+  production rows for 190 indexes (#534), and the figure no longer grows with
+  retention, because it is a function of the index count.
+
+  The `counterEpochs` row moved for a different reason. What a run's counters MEAN — the activity across it, and
   whether they restarted — is a fact about that run and the one before it, and
   the collector holds both sides at write time. It stores them (`ops_delta`,
   `ops_total`, `counters_restarted`, `counters_started_at`), so the reader no
@@ -1361,11 +1371,12 @@ wrong, because the counters it compares are **cumulative since mongod started**.
   rows are proportional to how much the cluster **changes**, not to how long we
   have watched.
 
-  Carried derived state — #484's primary framing — was not taken either. It needs
-  a new table, a retention interlock (D112's rule that retained-but-invisible is
-  invisible to `classify` too), and enough of the previous run held to compare
-  against for the restart rule, against a fold that keeps the analysis pure and
-  provably returns one row per collection.
+  Carried derived state — #484's primary framing — was not taken, and still has
+  not been: there is no new table and no retention interlock. What #537 added
+  instead is four columns on the run itself, holding what that run's counters
+  MEAN rather than a summary of the series. That is not carried state — it is a
+  fact about one row, written once by the process that already had both sides in
+  hand — which is why it needs no interlock and cannot go stale.
 
 - **Visibility.** `cluster.lastCollectedAt` feeds a staleness badge, so figures
   from before a gap cannot read as current — and since D112 the cluster row also
