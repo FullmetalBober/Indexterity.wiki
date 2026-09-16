@@ -2042,6 +2042,16 @@ sits behind two ports plus a session factory (`apps/api/src/engine/ports.ts`):
   was dialled. Wrapping one method also means the two callers that walk
   databases — the collect and the suggest pass — cannot be joined by a third
   that forgets to filter.
+
+  **That filter covers walking, not acting.** A pass that already holds a
+  database NAME never calls `listDatabaseNames()`, so the lease cannot help it:
+  `apply` and `finalize` both act on `rec.database` and each has to check the
+  selection itself. `apply` refuses to hide outside it; `finalize` un-hides and
+  returns the row to `PROPOSED` (#541). Narrowing the selection deletes the open
+  proposals outside it but deliberately NOT the hidden ones — a hidden row is the
+  only record that an index was altered and needs restoring, and deleting it
+  would strand a hidden index with nothing left to un-hide it, which is silent
+  and worse than the drop it was meant to prevent.
 - **`EngineAdapter`** — connection-string validation (the SSRF guard) +
   `open()`, registered per engine in `src/engine/registry.ts`. `diagnose()` and
   `provisionScopedUser()` both take the observe selection: the first because the
