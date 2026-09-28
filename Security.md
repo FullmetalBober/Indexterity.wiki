@@ -386,8 +386,8 @@ manage indexes". What counts as surplus per engine, and why read access is not o
 PostgreSQL's list, is in
 [Connecting a cluster §3.1](Connecting-a-cluster#31-which-of-a-stored-strings-privileges-are-needed-and-which-are-surplus).
 
-Retention deletes on each plan's own window and is enforced on read as well, and
-`RETENTION_DAYS` is the operator's ceiling on both — see [Plans and policy](Plans-and-policy#history-is-kept-for-the-plans-window-and-no-longer).
+Retention deletes on each plan's own window and is enforced on read as well — see
+[Plans and policy](Plans-and-policy#history-is-kept-for-the-plans-window-and-no-longer).
 
 ### V15 Secure coding and V16 Logging
 

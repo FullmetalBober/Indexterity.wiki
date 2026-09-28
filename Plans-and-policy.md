@@ -208,9 +208,8 @@ auto-approve score saved on a paid plan stops being obeyed without being erased
 
 ### History is kept for the plan's window, and no longer
 
-Each org's history is kept for its own plan's window, capped by
-`RETENTION_DAYS`, and the daily sweep at 03:00 UTC deletes whatever is older
-(#549). The same window is applied at every read of the time-series tables: the
+Each org's history is kept for its own plan's window, and the daily sweep at
+03:00 UTC deletes whatever is older (#549). The same window is applied at every read of the time-series tables: the
 engine's reads as much as the dashboard's, since a longer series is precisely
 what lets the engine call an index unused at all. That read filter also covers
 the day a row can sit past its window between two sweeps.
@@ -230,9 +229,8 @@ So, stated plainly:
 - **A downgrade deletes history at the next sweep, and moving back up does not
   return it.** `set-plan.js` prints both windows when it moves an org down.
 
-`RETENTION_DAYS` remains the operator's ceiling on every plan, since storage is
-their bill. Settled recommendations age out on the same clock as the history
-they were made from.
+Settled recommendations age out on the same clock as the history they were
+made from.
 
 The mechanism is [Architecture §11.3](Architecture#113-retention-follows-each-plans-window).
 

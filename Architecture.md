@@ -632,7 +632,7 @@ gone: `getLatencySeries` is bounded. But what D47 bounded was the *response*, no
 the *query* — `loadLatencyReadings` selects every collection's rows inside the
 window and takes the top 8 in JS afterwards, so a dashboard load scans collections
 × cadence × up to 30 days either way. Halving the interval doubles that scan, and
-doubles the bytes held inside `RETENTION_DAYS` at 717 a row, to buy 48 points a day
+doubles the bytes held inside the retention window at 717 a row, to buy 48 points a day
 instead of 24 — against a floor of four, which hourly already clears six times
 over, for a trend nobody reads that closely. The signal that has to be fast is the
 five-minute read-pressure probe's, not this one's. What would change the answer is
@@ -3340,7 +3340,7 @@ that honest:
 ### 11.3 Retention follows each plan's window
 
 How long rows are **kept** and how much of them a plan may **see** are one
-window per plan: `effectiveRetentionDays(plan, RETENTION_DAYS)`. The daily sweep
+window per plan: `entitlementsFor(plan).retentionDays`. The daily sweep
 (`jobs/retention.ts`) groups clusters by their org's plan and deletes past each
 group's cutoff:
 
@@ -4882,8 +4882,8 @@ in both directions:
   `WEB_SENTRY_DSN`, which no process reads because it splits them into the names
   each already does (§15.0);
 - every declared variable is settable from at least one home, which is how
-  `RETENTION_DAYS`, `ALLOW_UNTESTED_DATABASE_VERSION` and the two rate limits were
-  found to be reachable through nothing but `extraEnv`.
+  `ALLOW_UNTESTED_DATABASE_VERSION` and the two rate limits were found to be
+  reachable through nothing but `extraEnv`.
 
 It reads the chart as text and expands `{{ include }}` against `_helpers.tpl`
 itself, so the unit suite does not need `helm` installed. A define runs to the

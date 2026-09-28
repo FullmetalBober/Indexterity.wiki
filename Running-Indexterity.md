@@ -329,8 +329,7 @@ does, and the dashboard's `LISTEN` is held only while somebody is watching
 (#223), in a tab that is actually shown (#548).
 
 Free-tier storage is the next limit after compute: Neon's is 0.5 GB, and the
-sweep keeps each org's own plan window, 90 days on FREE and 183 on PRO, unless
-`RETENTION_DAYS` caps it lower. See
+sweep keeps each org's own plan window, 90 days on FREE and 183 on PRO. See
 [Plans and policy → History is kept for the plan's window, and no longer](Plans-and-policy#history-is-kept-for-the-plans-window-and-no-longer)
 before relying on a free database for long.
 
