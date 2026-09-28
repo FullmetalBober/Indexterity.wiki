@@ -275,6 +275,35 @@ the response says `"drained": false` while the drain carries on in-process, and
 pinging again resumes a partially drained queue rather than duplicating it —
 which is what makes even a dumb every-five-minutes ping a working scheduler.
 
+**Choosing the interval on free serverless tiers.** Five minutes works as a
+scheduler and is the wrong number on a database that bills compute by the hour.
+Two thresholds decide it, and they pull in opposite directions:
+
+- **Neon suspends a compute only after 5 minutes with no queries.** Every tick
+  queries, so a ping every 5 minutes leaves no 5-minute gap and the compute never
+  sleeps — about 730 hours a month, roughly 182 CU-hours at the smallest size,
+  against the Free plan's 100. It runs out around day 16, and Neon then suspends
+  the compute until the next billing period. Nothing the pipeline does about its
+  own queries changes this; only the interval does.
+- **Render's free tier spins a web service down after 15 minutes without inbound
+  traffic**, and waking takes about a minute — longer than most URL pingers wait.
+  A ping every 15 minutes sits exactly on that edge.
+
+**Fourteen minutes** clears both: the service never spins down, and the database
+sleeps for about nine minutes of every cycle, which lands near 70 CU-hours. The
+cost is cadence, and it is worth stating plainly: `apply` and the read-pressure
+`probe` run every 14 minutes instead of every 5, so an approved drop hides up to
+14 minutes later and a missing index shows up in read latency up to 14 minutes
+later. The hourly passes are unaffected beyond firing on the first tick after the
+hour. The api needs nothing for the database to sleep — idle pool clients close
+after pg's default 10 seconds, long before the compute does, and the dashboard's
+`LISTEN` is held only while somebody is watching (#223).
+
+Free-tier storage is the next limit after compute: Neon's is 0.5 GB, and with
+`RETENTION_DAYS` unset the sweep keeps the longest plan's 365 days. See
+[Plans and policy → History is enforced on read, not by deletion](Plans-and-policy#history-is-enforced-on-read-not-by-deletion)
+before relying on a free database for long.
+
 **`GET`, and only `GET`** — `POST` is not routed and answers 404. The endpoint
 changes state, so by the letter of HTTP it wants `POST`, and that is what it
 was; the method turned out to be the thing standing between an operator and a
