@@ -4457,7 +4457,7 @@ tick would dispatch and exit before executing anything. Two things trigger it:
 - **An in-process interval, default on (`RUN_CRONJOB=true`).** A plain 30-second
   `setInterval` — deliberately not a cron library, because the occurrence maths
   does the timing and the timer only has to be finer-grained than the tightest
-  pass (five minutes). One tick fires at boot, so a fresh install collects at
+  pass (`FAST_PASS_INTERVAL_MINUTES`, five by default). One tick fires at boot, so a fresh install collects at
   once and a host that slept catches up immediately — owing exactly ONE run per
   pass, however long the sleep. Replicas are safe: a pass is claimed against its
   occurrence in `worker_watermarks`, so concurrent tickers dispatch each
@@ -4571,12 +4571,29 @@ deadlock when the lock is orphaned, since nothing re-adds the key and so nothing
 ever notices. Freeing it first means the tick that repairs the queue is the tick
 that re-dispatches what it was holding. It is still not a scheduled pass — the
 thing it repairs is the queue, so a pass would be one drain behind at best — and
-it still claims the five-minute occurrence so replicas do not duplicate it.
+it still claims the fast passes' occurrence (five minutes by default) so
+replicas do not duplicate it.
 
 With the SSE listener lazy (§14.9, D87) and no interval (`RUN_CRONJOB=false`),
 an idle api holds **no** postgres connection at all and issues no queries: a
 database which suspends on idle actually suspends, rather than merely being
-asked to. The alert cooldown lives in `worker_watermarks` rather than process
+asked to. That holds *between pings*, and a ping is a query, so a five-minute
+clock against Neon's five-minute suspend delay left no gap to sleep in.
+`FAST_PASS_INTERVAL_MINUTES` (D170, #546) closes that gap from the other side.
+Raised above five, it spaces the fast passes out, and a ping that provably has
+nothing to do answers `"idle": true` from memory. Proving that takes four
+things:
+
+- a claim round has completed since boot;
+- no occurrence has moved since that round;
+- the last drain finished;
+- nothing reached the queue that the schedule cannot see, meaning a request
+  handler's collect or a failed attempt awaiting its retry.
+
+The skip is gated on the raised cadence rather than always on, because what it
+cannot see (another replica's collect, a retry that outlives the next ping, a
+watermark edited underneath it) then waits for the next occurrence rather than
+the next ping. That trade belongs to an operator who chose it. The alert cooldown lives in `worker_watermarks` rather than process
 memory for the same family of reasons — restarts and replicas cannot re-mail a
 cluster's owners on every tick of a bad day (D86) — and the claim it writes is
 released back to a five-minute window when the mail it was taken for reached no

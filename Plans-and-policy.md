@@ -133,9 +133,9 @@ The score gates *entry* only. Every safety stage runs regardless of it.
 
 ## Every five minutes, a health probe
 
-Every five minutes is the probe's schedule, and the in-process clock keeps it.
-With an external clock (`RUN_CRONJOB=false`) it runs as often as that clock
-pings — every 14 minutes on a free serverless database, for the reason in
+Every five minutes is the probe's schedule, whichever clock drives it.
+`FAST_PASS_INTERVAL_MINUTES` can stretch it, and on a free serverless database
+fifteen is the number, for the reason in
 [Running Indexterity → Configuration](Running-Indexterity#configuration), under *Choosing the interval on free serverless tiers*.
 
 Two things, in order.

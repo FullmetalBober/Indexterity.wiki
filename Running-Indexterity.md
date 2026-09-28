@@ -275,29 +275,58 @@ the response says `"drained": false` while the drain carries on in-process, and
 pinging again resumes a partially drained queue rather than duplicating it —
 which is what makes even a dumb every-five-minutes ping a working scheduler.
 
-**Choosing the interval on free serverless tiers.** Five minutes works as a
-scheduler and is the wrong number on a database that bills compute by the hour.
-Two thresholds decide it, and they pull in opposite directions:
+**Choosing the interval on free serverless tiers.** A five-minute ping works as
+a scheduler, but on a database that bills compute by the hour, five minutes is the
+wrong cadence for the *work*. Two thresholds decide it, and they pull in
+opposite directions:
 
 - **Neon suspends a compute only after 5 minutes with no queries.** Every tick
-  queries, so a ping every 5 minutes leaves no 5-minute gap and the compute never
-  sleeps — about 730 hours a month, roughly 182 CU-hours at the smallest size,
-  against the Free plan's 100. It runs out around day 16, and Neon then suspends
-  the compute until the next billing period. Nothing the pipeline does about its
-  own queries changes this; only the interval does.
+  that reaches the database queries it, so a five-minute cadence leaves no
+  five-minute gap and the compute never sleeps. That comes to about 730 hours a
+  month, roughly 182 CU-hours at the smallest size, against the Free plan's 100.
+  It runs out around day 16, and Neon then suspends the compute until the next
+  billing period.
 - **Render's free tier spins a web service down after 15 minutes without inbound
-  traffic**, and waking takes about a minute — longer than most URL pingers wait.
-  A ping every 15 minutes sits exactly on that edge.
+  traffic**, and waking takes about a minute, which is longer than most URL
+  pingers wait. The ping has to stay well inside that.
 
-**Fourteen minutes** clears both: the service never spins down, and the database
-sleeps for about nine minutes of every cycle, which lands near 70 CU-hours. The
-cost is cadence, and it is worth stating plainly: `apply` and the read-pressure
-`probe` run every 14 minutes instead of every 5, so an approved drop hides up to
-14 minutes later and a missing index shows up in read latency up to 14 minutes
-later. The hourly passes are unaffected beyond firing on the first tick after the
-hour. The api needs nothing for the database to sleep — idle pool clients close
-after pg's default 10 seconds, long before the compute does, and the dashboard's
-`LISTEN` is held only while somebody is watching (#223).
+So the ping and the work come apart. **Keep the external ping at five minutes
+and set `FAST_PASS_INTERVAL_MINUTES=15`.** The fast passes (`apply`, the
+read-pressure `probe`, and the stale-lock repair) then fall due once a quarter
+hour, and a ping that finds nothing due answers from memory without a single
+query:
+
+```
+  → {"dispatched":[],"alreadyClaimed":[],"drained":true,"idle":true}
+```
+
+Two pings in three look like that, and the database sleeps between the ones that
+do work. Expect roughly 60–80 CU-hours a month, depending on how long each drain
+keeps it awake. That is an estimate, not a measurement, so check Neon's usage
+page after a few days. A ping still goes to the database in three cases:
+
+- the last drain did not finish;
+- a request queued a collect ("collect now", or the first collect after
+  connecting a cluster);
+- a failed job is waiting on its retry.
+
+The cost is cadence, and it is worth stating plainly. An approved drop hides up
+to 15 minutes later, and a missing index shows up in read latency up to 15
+minutes later. The hourly passes are unaffected. With the cadence raised, three
+things the process cannot see also wait for the next quarter hour rather than
+the next ping:
+
+- a collect queued on another replica;
+- a retry whose backoff outlived the ping after its failure;
+- a watermark edited by hand.
+
+A single replica, which is what a free host runs, sees none of them. At the
+default of five, every ping asks the database, exactly as before. The value must
+divide 60, because occurrences count from the top of each hour, and the boot
+refuses anything else. The api needs nothing more for the database to sleep:
+idle pool clients close after pg's default 10 seconds, long before the compute
+does, and the dashboard's `LISTEN` is held only while somebody is watching
+(#223).
 
 Free-tier storage is the next limit after compute: Neon's is 0.5 GB, and with
 `RETENTION_DAYS` unset the sweep keeps the longest plan's 365 days. See
