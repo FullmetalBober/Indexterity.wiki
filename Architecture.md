@@ -3211,6 +3211,13 @@ read it.
   one would be reported under the other's spec — md5's failure is reachable by
   construction and silent when it lands, which is the wrong trade against 32
   extra bytes on a table holding a few hundred rows.
+- **cluster_namespaces** — the dimension half of the latency series (#551): cluster
+  / db / collection, one row each, and an INTEGER identity key where every other
+  table uses a uuid. It is the one key repeated on every row of a table that grows
+  per collect, and in both of that table's indexes, and a uuid is 16 bytes stored
+  and 36 characters on the wire (D145). Readers resolve names once per namespace,
+  never once per sample, and retention removes a namespace older than its window
+  once nothing references it.
 - **security_events** — the owner-level acts: authentication, membership, and what
   was done to a cluster's access (§10.6). Per org, cluster nullable, every foreign
   key `set null`, and no retention window.
@@ -3243,6 +3250,17 @@ were a fresh timestamp attached to an unchanged number.
 **The dimension.** Everything about an index that does not change between collects
 moved to `cluster_indexes`. Every read of the series costs one join; nothing else
 changed semantically.
+
+`latency_samples` got the same treatment later, and for bytes rather than
+correctness (#551, D174). Its namespace, `database` and `collection` as text,
+sat on every row and led both of its indexes, so it moved to
+`cluster_namespaces`, and the stored `span` went with it (below). Measured on
+synthetic rows shaped like production, a new sample costs **350 bytes on disk
+instead of 620**. Migration 0069 rewrites the table once, which is the only way
+a dropped column's bytes leave the rows already stored: 57 MB to 25 MB on 96,768
+rows. The probe's newest-sample read now joins each namespace laterally to one
+index probe. That is 8.3 ms against 34.4 ms on 120k rows, and its cost follows
+the namespace count rather than the history.
 
 **The run.** A snapshot row now covers the closed interval
 `[capturedAt, lastSeenAt]`, confirmed `observations` times. A collect whose
@@ -3306,7 +3324,11 @@ that honest:
   would have quietly removed the uniqueness the dimension upsert depends on.
 - **Runs cannot overlap, and the database holds that.** A generated
   `span tstzrange(captured_at, last_seen_at, '[]')` plus
-  `EXCLUDE USING gist (index_id WITH =, span WITH &&)`. Every reader finds holes by
+  `EXCLUDE USING gist (index_id WITH =, span WITH &&)` on `index_snapshots`.
+  `latency_samples` holds the same guard WITHOUT a stored span (#551):
+  `EXCLUDE USING gist (namespace_id WITH =, tstzrange(captured_at, last_seen_at, '[]') WITH &&)`.
+  An exclusion constraint takes expressions the way an index does, so the stored
+  column existed only to be indexed. Every reader finds holes by
   differencing `previous.last_seen_at → next.captured_at`, so an overlap is a
   *negative* gap — which reads as no gap at all, the same failure by the back door.
   Two collects racing, or a clock stepping backwards, can produce one. Bounds are
