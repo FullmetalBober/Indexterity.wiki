@@ -3302,40 +3302,45 @@ that honest:
   unprotected. `btree_gist` is core contrib, so this adds nothing a deployment must
   install.
 
-### 11.3 Retention is enforced on read, not by deletion
+### 11.3 Retention follows each plan's window
 
-Two questions that want different answers: how long rows are **kept**, and how
-much of them a plan may **see**.
+How long rows are **kept** and how much of them a plan may **see** are one
+window per plan: `effectiveRetentionDays(plan, RETENTION_DAYS)`. The daily sweep
+(`jobs/retention.ts`) groups clusters by their org's plan and deletes past each
+group's cutoff:
 
-Deletion runs a single cutoff for the whole deployment — `maxRetentionDays()`, the
-longest window any plan could claim, capped by the `RETENTION_DAYS` ceiling. One
-contiguous range, swept in bulk. Visibility is the per-plan window, applied at
-every read through `historyWindow(db, clusterId)` (`jobs/plan.ts`).
+- the two time series;
+- the dimension rows those deletions strand;
+- scanning shapes;
+- settled recommendations.
+
+Visibility is the same window, applied at every read through
+`historyWindow(db, clusterId)` (`jobs/plan.ts`). That covers the day a row can
+outlive its window between two sweeps.
 
 The filter is on `last_seen_at`, never `captured_at`: a run that began before the
 cutoff and is still being extended is the *current* state of a live index, and
 excluding it would hide the present because the past is out of view — the same
 mistake that once had retention deleting live rows.
 
-Three consequences, all wanted:
+**This reverses an earlier split (#549, D172).** Deletion used to run one cutoff
+for the whole deployment, the longest window any plan could claim, with each
+plan's window applied only on the way out. That made an upgrade return history
+immediately, and pruning one bulk range. The cost was storage that no reader was
+entitled to, which on a small managed database is the first limit reached. On
+Neon Free, 0.5 GB holds about a hundred days of the hosted fleet's history, and
+a 365-day sweep over FREE and PRO orgs kept half a year nobody could see. Now:
 
-- **An upgrade returns the customer's history immediately.** Previously a FREE org
-  moving to PRO gained nothing until ninety more days had passed, because the rows
-  it was newly entitled to were already gone.
-- **Pruning is a bulk sweep** over a time range rather than rows scattered by
-  tenant — the shape any partitioned or compressed store wants, and cheaper on a
-  plain heap too.
-- **It costs little**, because of run-length storage: an idle index is one row
-  whether it is retained for ninety days or a year.
+- **An upgrade starts from what the old plan kept**, and the new window fills as
+  time passes.
+- **A downgrade deletes at the next sweep, and nothing brings it back.**
+  `set-plan.js` says so when it moves an org down.
+- **Pruning is still a handful of statements**: one pass per plan, not per
+  cluster.
 
-Two things it deliberately does *not* do. The window is applied to the **engine's**
-reads as well as the dashboard's — history depth is the entitlement, so
-retained-but-invisible has to be invisible to `classify.ts` too, or the plan is
-advertised rather than enforced. And settled **recommendations** still age out on
-their own plan's clock: a counter reading is a fact that costs nothing to withhold,
-whereas "we kept last year's decisions about your cluster and merely stopped
-showing them to you" is a promise nobody asked for — and that table does not grow
-per collect, so there is no bulk-sweep argument for it either.
+The window applies to the **engine's** reads as well as the dashboard's. History
+depth is the entitlement, so a row that is kept but not yet swept has to be
+invisible to `classify.ts` too, or the plan is advertised rather than enforced.
 
 Reads that only ever want the newest row — the collector's own run lookup, the
 five-minute probe, the collection footprint, cluster freshness — skip the window:

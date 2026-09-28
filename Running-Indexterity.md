@@ -328,9 +328,10 @@ idle pool clients close after pg's default 10 seconds, long before the compute
 does, and the dashboard's `LISTEN` is held only while somebody is watching
 (#223), in a tab that is actually shown (#548).
 
-Free-tier storage is the next limit after compute: Neon's is 0.5 GB, and with
-`RETENTION_DAYS` unset the sweep keeps the longest plan's 365 days. See
-[Plans and policy → History is enforced on read, not by deletion](Plans-and-policy#history-is-enforced-on-read-not-by-deletion)
+Free-tier storage is the next limit after compute: Neon's is 0.5 GB, and the
+sweep keeps each org's own plan window, 90 days on FREE and 183 on PRO, unless
+`RETENTION_DAYS` caps it lower. See
+[Plans and policy → History is kept for the plan's window, and no longer](Plans-and-policy#history-is-kept-for-the-plans-window-and-no-longer)
 before relying on a free database for long.
 
 **`GET`, and only `GET`** — `POST` is not routed and answers 404. The endpoint

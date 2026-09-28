@@ -206,30 +206,35 @@ over its new limit keeps what it has and simply cannot add more, and an
 auto-approve score saved on a paid plan stops being obeyed without being erased
 — it comes back on upgrading.
 
-### History is enforced on read, not by deletion
+### History is kept for the plan's window, and no longer
 
-Two questions with different answers: how long rows are *kept*, and how much of
-them a plan may *see*. Deletion runs one cutoff for the whole deployment (the
-longest window any plan could claim), so it sweeps a contiguous range instead of
-hunting rows tenant by tenant. The plan's own window is applied at every read of
-the time-series tables — the engine's reads as much as the dashboard's, since a
-longer series is precisely what lets the engine call an index unused at all.
+Each org's history is kept for its own plan's window, capped by
+`RETENTION_DAYS`, and the daily sweep at 03:00 UTC deletes whatever is older
+(#549). The same window is applied at every read of the time-series tables: the
+engine's reads as much as the dashboard's, since a longer series is precisely
+what lets the engine call an index unused at all. That read filter also covers
+the day a row can sit past its window between two sweeps.
 
-So **an upgrade returns your history at once.** Before, a free org moving to a
-paid plan got nothing extra until ninety more days had passed, because the rows
-it was newly entitled to had already been deleted. Now they were there all
-along, merely out of view. It costs very little, because run-length storage
-means an idle index is one row whether it is retained for ninety days or a year.
+It used to be split. Deletion ran one cutoff for the whole deployment (the
+longest window any plan could claim), and each plan's window was applied only on
+the way out. That kept an upgrade's history ready: a free org moving to a paid
+plan saw its extra months at once. The price was storing history no reader was
+entitled to. On a deployment of FREE and PRO orgs that meant everything past 183
+days of a 365-day sweep, and on a small database that is what reaches the storage
+limit first.
 
-`RETENTION_DAYS` remains the operator's ceiling and caps both halves — storage
-is their bill, so a plan may keep less than the cap but never more. Rows past
-the longest plan's window are deleted outright: nobody could ever be entitled to
-them. Settled recommendations still age out on their own plan's clock, because
-"we kept last year's decisions and merely stopped showing them to you" is a
-different promise from "we deleted them", and that table does not grow per
-collect anyway.
+So, stated plainly:
 
-The mechanism is [Architecture §11.3](Architecture#113-retention-is-enforced-on-read-not-by-deletion).
+- **An upgrade starts from what the old plan kept.** A free org moving to PRO
+  has its 90 days, and the rest of the new window fills as time passes.
+- **A downgrade deletes history at the next sweep, and moving back up does not
+  return it.** `set-plan.js` prints both windows when it moves an org down.
+
+`RETENTION_DAYS` remains the operator's ceiling on every plan, since storage is
+their bill. Settled recommendations age out on the same clock as the history
+they were made from.
+
+The mechanism is [Architecture §11.3](Architecture#113-retention-follows-each-plans-window).
 
 ### SELF_HOSTED is not a tier anyone buys
 
