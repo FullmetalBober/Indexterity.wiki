@@ -1360,6 +1360,19 @@ wrong, because the counters it compares are **cumulative since mongod started**.
   OLDEST run has no predecessor the window can see and is read in full on
   purpose; a delta alone would quietly narrow that.
 
+  **Which is what let superseded runs drop their copy (#550, D173).** Once the
+  reader stopped needing `per_member`, the JSON was 402 of the 841 bytes each
+  `index_snapshots` row costs on disk, on a three-member replica set. Only the
+  NEWEST run per index still needs it. The next collect fingerprints it and
+  differences against it, and the live readers read the last collect's batch.
+  So when a collect supersedes a run, it empties the old run's `per_member` to
+  `[]`, and migration 0067 did the same to the stored history. That cuts total
+  storage growth by about 28%. A run keeps its JSON while any fallback could
+  still read it: its own stored columns are missing, or those of the run after
+  it are, which is only ever a row an api predating #537 wrote.
+  `usage-evidence.int.test.ts` runs the migration's own file and requires the
+  fold to be unchanged, in postgres and in JS.
+
   The LAST row has not moved, and it is still what settles the question.
 
   The last one settles it. A truncated history cannot see a cadence, so a monthly
