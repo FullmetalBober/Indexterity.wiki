@@ -4298,6 +4298,17 @@ hearing a cluster on the same clock as the session cookie cache (§10). The
 client treats a clean end as routine and reconnects at the floor delay; only
 failures back off, and a 401/403/404 ends the subscription for good.
 
+**Only while the tab is shown (#548, D171).** Each reconnect queries postgres,
+and the listener below holds a session while any stream is open. So a tab left
+open in the background, re-subscribing every five minutes, kept a database that
+suspends after five idle minutes awake for as long as the tab existed. A hidden
+tab now closes its stream. Showing it again reopens the stream and invalidates
+every key any event could move. That key list is derived from the contract's
+event kinds and tasks, so a new one is covered by being added. The refetch is
+required rather than polite: events sent while the stream was closed are gone,
+and TanStack Query's own focus refetch reaches only mounted queries past their
+30 s `staleTime`.
+
 **Postgres NOTIFY between the replicas.** An in-memory emitter would emit into
 one process and silently reach the subscribers of another, so the transport is
 the one dependency every replica already shares (D10): the pipeline runs

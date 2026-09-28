@@ -326,7 +326,7 @@ divide 60, because occurrences count from the top of each hour, and the boot
 refuses anything else. The api needs nothing more for the database to sleep:
 idle pool clients close after pg's default 10 seconds, long before the compute
 does, and the dashboard's `LISTEN` is held only while somebody is watching
-(#223).
+(#223), in a tab that is actually shown (#548).
 
 Free-tier storage is the next limit after compute: Neon's is 0.5 GB, and with
 `RETENTION_DAYS` unset the sweep keeps the longest plan's 365 days. See
