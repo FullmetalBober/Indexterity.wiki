@@ -98,7 +98,7 @@ and 41 end-to-end.
 | layer | what it needs | what only it catches |
 |---|---|---|
 | `npm run test` | nothing | the pure decision engine; components in jsdom with the api client mocked at `~/lib/api` |
-| `npm run test:int -w @repo/api` | migrated postgres + a mongod | CI runs it against **6.0, 7.0 and 8.x** — the three take different paths through the workload collector |
+| `npm run test:int -w @repo/api` | migrated postgres + a mongod | CI runs it against **6.0, 7.0, 8.x and 9.0** — they take different paths through the workload collector, and 9.0 keeps `$queryStats`' plan metrics somewhere else again |
 | `npm run test:e2e` | both apps built | a real browser all the way to postgres and mongo, with **no proxy in front**, so the passthrough is the path under test. Two projects: `chromium` for the suite, and `touch` (a Pixel 7) for two specs that are only meaningful without a pointer |
 | `deploy/kind-test.sh` | Kind | the chart actually installing, `helm test`, sign-up over cluster DNS; fails if any pod logged a warning. `TOPOLOGY=` runs the same assertions against each packaging, which is what holds them to being blind to it |
 

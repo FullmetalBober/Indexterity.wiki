@@ -17,7 +17,7 @@ the cluster out of read-only mode.
 
 ## 0. Supported versions
 
-**MongoDB 6.0 to 8.x.** 4.4 and 5.0 are past end-of-life and have no
+**MongoDB 6.0 to 9.x.** 4.4 and 5.0 are past end-of-life and have no
 `$queryStats`, so they are refused rather than supported half-well. A server
 below the floor is refused at connect time with that explanation, and every
 write re-checks the version immediately before running, so a cluster downgraded
@@ -55,17 +55,29 @@ db.createUser({
 })
 ```
 
-**`$queryStats` does not record anything by default.** `internalQueryStatsRateLimit`
-is `0` on a stock server of every version, and at `0` the store stays empty no
-matter how privileged the user is. Set it to `-1` (record every shape) or to a
-per-second cap such as `100`. Indexterity checks this when you connect and says
-so if it is off.
+**`$queryStats` does not record anything by default before 9.0.**
+`internalQueryStatsRateLimit` is `0` on a stock 6.0–8.x server, and at `0` the
+store stays empty no matter how privileged the user is. Set it to `-1` (record
+every shape) or to a per-second cap such as `100`.
+
+**On 9.0 it records a 1% sample by default.** `internalQueryStatsSampleRate`
+ships at `0.01`, and above `0` it decides instead of the rate limit. Measured on
+9.0.2, 400 runs of one query counted 41 times at `0.1` and 208 at `0.5`. The
+store fills and the numbers look plausible, but they are about a hundredth of
+the workload. Indexterity reads the counts as they are, so index suggestions
+come out weaker than they should, and a query that runs rarely may never appear.
+Set it to `1` to count every execution.
+
+Indexterity checks both when you connect, if the credentials can read server
+parameters, and says so when either is holding the store back.
 
 **Before MongoDB 8.0 the store reports execution counts only** — no
 `docsExamined`, `keysExamined` or `hasSortStage`, which is the difference
 between knowing a query ran and knowing it scanned. On 6.0 and 7.0 the profiler
 is therefore the only source that can suggest an index, and Indexterity falls
-back to it automatically.
+back to it automatically. 9.0 keeps the same three under `metrics.queryExec` and
+`metrics.queryPlanner`, and Indexterity reads them from wherever the server's
+release puts them.
 
 Profiler fallback (any version): additionally grant `find` on each analyzed
 database's `system.profile` collection and enable the profiler
