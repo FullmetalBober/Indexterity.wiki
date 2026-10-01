@@ -600,6 +600,27 @@ nothing about. The cold start was always a separate problem from the cadence and
 it has a separate fix; one job on connect settles it without touching steady-state
 load.
 
+**Except for a cluster whose collect does not fit an hour, which is paced** (#571,
+D179). A collect gets `CLUSTER_PASS_BUDGET_MS`, five minutes, and one that needed
+longer used to be abandoned every hour, forever, collecting nothing. Now its budget
+and its interval stretch by the same factor — ten minutes every two hours, then
+twenty every four — so the share of the single worker slot it may take never
+moves; only the twenty minutes can now finish. `cluster_pass_timings.tier` holds
+the step, and each collect decides the next one from how it went: a timeout, or a
+collect that used three quarters of its budget, steps up; one that fits in half the
+budget below steps down; being unreachable says nothing about how long a collect
+takes and changes nothing. The dispatcher counts the schedule's hours rather than
+elapsed time, so a collect that started late is not pushed a further hour. The cap
+is the analysis's, not the scheduler's: past four hours the change window has
+six-hour slots that no reading's gap starts in, and the queue alert would fire on a
+forty-minute collect holding the slot. Two readers changed with it. Active time
+credits no interval more than an hour, so a paced cluster reaches an "unused"
+verdict later and never on less evidence — one read anywhere in four hours used to
+earn four active hours. And the change window spreads a gap's traffic over the
+slots it covers instead of crediting it all to the one it starts in. A paced
+collect's lock is released at three of its longest budget, an hour, rather than
+three base budgets. The Passes panel says when a cluster is paced and why.
+
 **Storage does not stop scaling with the cadence — only half of it does.** An
 earlier version of this page claimed otherwise, and measurement on real data says
 no:
@@ -1472,7 +1493,9 @@ wrong, because the counters it compares are **cumulative since mongod started**.
   **A read-only pass also has a wall clock** (#407, D118). `CLUSTER_PASS_BUDGET_MS`
   (default five minutes, matching the tick) bounds `collect`, `classify`,
   `suggest` and `probe`; a pass that outruns it is abandoned under the
-  `TIMED_OUT` reason and retried on the next tick rather than immediately. It
+  `TIMED_OUT` reason and retried on the next tick rather than immediately. A
+  collect that keeps not fitting is paced instead of abandoned forever (#571,
+  D179, §6.3 Cadence): up to four budgets, every four hours. It
   frees the worker slot — with `WORKER_CONCURRENCY` at 1, a pass that cannot
   finish otherwise keeps the whole fleet queued behind it, which is what it was
   found doing in production — **and, since #454, cancels what the pass had
