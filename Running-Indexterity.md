@@ -429,8 +429,12 @@ what that address is — for both, since the api resolves it once and hands
 better-auth the answer rather than letting it read the header itself. Set it to the
 CIDR ranges of whatever sits in front; on a managed host that does not publish
 ranges, leave it unset once and read the request log's `remoteAddress`, which is
-the address the platform connects from, and add a CDN's published ranges if one
-is in front of it. `true` is the one to avoid: it takes the first
+the address the platform connects from. Behind a CDN, name the header it sets
+rather than trusting its published ranges, which its own customers can send from:
+on a host whose proxy appends rather than replaces — Render, behind Cloudflare —
+set `CLIENT_IP_HEADER=cf-connecting-ip` beside it,
+with `TRUST_PROXY=127.0.0.1` for the all-in-one image, whose dashboard forwards
+`/api` over loopback. `true` is the one to avoid: it takes the first
 entry in `X-Forwarded-For`, which a caller can write, so anywhere the platform
 appends rather than replaces it lets each attempt choose the bucket it spends. The chart
 **requires** it whenever its ingress is on and infers nothing — it derived the

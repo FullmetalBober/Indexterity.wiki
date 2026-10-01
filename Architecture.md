@@ -3068,11 +3068,28 @@ one a caller writes. Where the platform appends rather than replaces — Render 
 — that lets each attempt pick the bucket it spends. A CIDR list, then, and the
 address is the one that platform actually saw. A managed host that publishes no
 ranges still connects from somewhere: with `TRUST_PROXY` unset, the request log's
-`remoteAddress` is that address, and a CDN in front adds its own published ranges.
+`remoteAddress` is that address. A CDN in front is named by the header it sets
+rather than trusted by its ranges, which its own customers can send from (below).
 A count of proxies is not a dialect. Fastify trusts no hop at all for a number,
 because a count never checks the address it is connected to, so anything that
 reaches the api around its proxy would be believed (D177); the api refuses one at
 boot rather than serve on with one shared bucket.
+
+**Unless the proxy APPENDS — then the client is the one header the CDN sets**
+(#574, D180). Render is such a host: Cloudflare is in front of it and appends,
+Render's proxy appends again, and a request arrives as `<what the caller wrote>,
+<caller>, <Cloudflare edge>`. No `TRUST_PROXY` value finds the caller in that.
+`true` takes the leftmost entry, and Cloudflare's published ranges are no better:
+a Cloudflare Worker's request arrives from `2a06:98c0:3600::103`, which is inside
+`2a06:98c0::/29` on Cloudflare's own list, so the walk trusts it and reads on into
+whatever the Worker wrote. `CLIENT_IP_HEADER` names the header to believe instead
+— `cf-connecting-ip`, which Cloudflare sets itself and pins for Worker traffic —
+and its one address becomes the whole `X-Forwarded-For` chain, on the http
+server's `request` event before Fastify sees anything, so the request log, both
+rate limiters and the security trail agree. `TRUST_PROXY` still decides whether
+the peer is believed, and a header with no trusted peer refuses to boot. On
+Render's all-in-one image the peer is the dashboard's own loopback passthrough,
+so the pair is `TRUST_PROXY=127.0.0.1` and `CLIENT_IP_HEADER=cf-connecting-ip`.
 `IndexterityAuthRateLimited` firing with a single-bucket configuration looks exactly
 like a brute-force attempt, which is why the alert names this before it names the
 limit.
