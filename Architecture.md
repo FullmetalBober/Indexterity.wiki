@@ -3003,8 +3003,8 @@ email to somebody who did not ask for it, which is a different limit with a
 different reason.
 
 **Both limiters need to know who the client is, and only one of them asks.**
-Fastify resolves the address from `TRUST_PROXY`, which it takes as `true`, a hop
-count, or a CIDR list; better-auth is then handed that one answer as a one-entry
+Fastify resolves the address from `TRUST_PROXY`, which it takes as `true` or a
+CIDR list; better-auth is then handed that one answer as a one-entry
 `X-Forwarded-For` on the synthetic `Request` the mount builds for it
 (`auth/http.ts`), with whatever arrived under that name overwritten. So there is
 one resolution and one setting, and the two limiters cannot disagree.
@@ -3025,9 +3025,14 @@ off by default exists to avoid. Overwriting the header closes both.
 Which leaves the dialect as the only decision, and `true` as the one to avoid: it
 trusts every hop and takes the **first** entry in `X-Forwarded-For`, which is the
 one a caller writes. Where the platform appends rather than replaces — Render does
-— that lets each attempt pick the bucket it spends. A CIDR list where you know the
-addresses, a hop count where you do not (`1` for the platform, `2` with a CDN in
-front of it), and the address is the one that platform actually saw.
+— that lets each attempt pick the bucket it spends. A CIDR list, then, and the
+address is the one that platform actually saw. A managed host that publishes no
+ranges still connects from somewhere: with `TRUST_PROXY` unset, the request log's
+`remoteAddress` is that address, and a CDN in front adds its own published ranges.
+A count of proxies is not a dialect. Fastify trusts no hop at all for a number,
+because a count never checks the address it is connected to, so anything that
+reaches the api around its proxy would be believed (D177); the api refuses one at
+boot rather than serve on with one shared bucket.
 `IndexterityAuthRateLimited` firing with a single-bucket configuration looks exactly
 like a brute-force attempt, which is why the alert names this before it names the
 limit.
@@ -4824,8 +4829,8 @@ loaded, and it is what an operator reading a `CrashLoopBackOff` scrolls past.
 - A truthy-looking flag. `REQUIRE_OWNER_2FA=1` used to read as OFF, silently
   disabling a second factor on the accounts that can flip a customer's cluster
   live. Every producer in the repo writes `true` or `false`, so `1` is a mistake.
-- A `TRUST_PROXY` that is none of the three dialects, or a list with one bad
-  range. Both used to mean "nothing in front", and the deployment served on with
+- A `TRUST_PROXY` that is not `true`, `false` or a CIDR list, or a list with one
+  bad range. Both used to mean "nothing in front", and the deployment served on with
   one shared rate-limit bucket (§10.5).
 - A `MASTER_KEY` that is not 32 bytes of base64. `Buffer.from(x, "base64")` never
   throws — it drops what it cannot read — so a truncated key produced a short one

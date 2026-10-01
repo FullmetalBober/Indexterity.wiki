@@ -428,8 +428,9 @@ whole deployment. Both count per client address, and `TRUST_PROXY` is what decid
 what that address is — for both, since the api resolves it once and hands
 better-auth the answer rather than letting it read the header itself. Set it to the
 CIDR ranges of whatever sits in front; on a managed host that does not publish
-ranges, set it to the number of appending proxies instead (`1` for the platform,
-`2` with a CDN in front of it). `true` is the one to avoid: it takes the first
+ranges, leave it unset once and read the request log's `remoteAddress`, which is
+the address the platform connects from, and add a CDN's published ranges if one
+is in front of it. `true` is the one to avoid: it takes the first
 entry in `X-Forwarded-For`, which a caller can write, so anywhere the platform
 appends rather than replaces it lets each attempt choose the bucket it spends. The chart
 **requires** it whenever its ingress is on and infers nothing — it derived the
