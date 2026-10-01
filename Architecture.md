@@ -1552,6 +1552,23 @@ wrong, because the counters it compares are **cumulative since mongod started**.
   timestamp answers *for how long*. Text and nullable, so a pass a newer worker
   names renders as itself and a block predating the column still draws.
 
+  **Every pass records how long it took, not only the one that ran out** (#571,
+  D178). The phase report reached a reader only when a pass was abandoned, and
+  the block that carried it is deleted by the next pass to get through — so a
+  collect that took four minutes of its five read exactly like one that took four
+  seconds, and no duration was stored anywhere. `runClusterTask` writes
+  `cluster_pass_timings` beside the outcome metric, for every outcome but `gone`:
+  when the run started, how long it took, the budget it ran under, how it ended,
+  and its eight most expensive phases. One row per `(cluster_id, task)`,
+  overwritten, for the grain `cluster_blocks` has: the question is how the pass
+  behaves now, and a history would grow by a row per pass per cluster per tick to
+  answer one nobody has asked. Best-effort where `markBlocked` is not, because a
+  block is the only copy of why the pipeline stopped and a timing measures a pass
+  that already did its work. No per-cluster metric either: the job metrics carry
+  no cluster label by design. The overview's Passes panel reads the row, and
+  calls out a pass that landed above 75% of its budget — the next slower hour is
+  the one it does not fit in.
+
 ### 7.5 "Instant apply" for critical indexes — scoped
 
 Restricted to **creation only** — never an instant drop. "Critical" is defined
@@ -3526,7 +3543,7 @@ state, the org switcher, sign out, and the nav rail.
 | `/app` (index) | nothing — it redirects | reads the warmed `clusters` and `orgs` to decide where |
 | `/app/clusters/new` | connecting a cluster, and its cluster quota | none — the quota reads the `org` the layout already warmed |
 | `/app/clusters/$clusterId` (layout) | the cluster's heading, its tabs, and its live-event subscription | `clusters`, to refuse an id this org does not own |
-| `/app/clusters/$clusterId` (index) | ROI, the index-footprint trend (§8.1), recommendations, parked indexes (§7.3.1), latency charts, node roster, per-collection footprint, activity | nine per-cluster keys |
+| `/app/clusters/$clusterId` (index) | ROI, the index-footprint trend (§8.1), recommendations, parked indexes (§7.3.1), latency charts, node roster, pass timings, per-collection footprint, activity | ten per-cluster keys |
 | `/app/clusters/$clusterId/indexes` | every index the cluster has — keys, flags, size, per-member usage, whether a recommendation points at it (§8.2) — and below it every scanning query shape with the gate that declined to act on it (§8.3) | `cluster-indexes` + `nodes` + `cluster-workload` (first page of each) |
 | `/app/clusters/$clusterId/settings` | name, policy, mode, credential rotation, disconnect | `policy` + `databases` — the cluster's own row came with the layout |
 | `/app/settings` (layout) | the heading and three tabs | none |
