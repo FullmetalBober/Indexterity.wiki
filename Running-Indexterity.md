@@ -133,6 +133,17 @@ is deliberately not done:
 
 ## Deploy
 
+**The api boots from one file** ([D176](https://github.com/FullmetalBober/Indexterity/blob/dev/docs/decisions.md), #567). On the 0.1 CPU of a free hosting
+tier, the all-in-one container used to take 52–54 s before its public
+`/api/health` answered, and the host waits for that on every deploy and every
+wake. A CPU profile put most of the api's boot in node's module loader:
+resolving, stat-ing and reading swc's ~220 files and their package graph. So the
+build bundles `dist/main.js` with esbuild after swc
+(`apps/api/scripts/bundle.mts`). The container now answers in about **31 s** at
+0.1 CPU, and the api alone takes 2.4 s on one CPU, down from 5.3. Beyond that
+it is CPU: at 0.5 CPU, the size of a small paid instance, the same container
+answers in 7 s (11 s before the bundle).
+
 Small images via `turbo prune`, and small on purpose, in three passes. The api's
 runtime tree is installed from manifests with `devDependencies` deleted rather
 than pruned after the fact (`deploy/prod-manifests.mts`): `npm prune --omit=dev`
