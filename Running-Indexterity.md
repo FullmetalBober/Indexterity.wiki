@@ -144,23 +144,17 @@ build bundles `dist/main.js` with esbuild after swc
 it is CPU: at 0.5 CPU, the size of a small paid instance, the same container
 answers in 7 s (11 s before the bundle).
 
-Small images via `turbo prune`, and small on purpose, in three passes. The api's
-runtime tree is installed from manifests with `devDependencies` deleted rather
-than pruned after the fact (`deploy/prod-manifests.mts`): `npm prune --omit=dev`
-was measured to change nothing here — `turbo prune` regenerates a lockfile with no
-`dev` markers, so npm reads the whole graph as production and ships typescript,
-drizzle-kit, @rolldown and esbuild. Then the base itself, which was most of what
-remained: **`node:26-alpine`** (181 MB) instead of `node:26-slim` (252 MB). The
-shipped api tree contains no native binaries, so that is a base swap and not a
-musl rebuild — and `mongodb+srv://`, the one lookup that would care, is tested on
-musl rather than assumed ([D76](https://github.com/FullmetalBober/Indexterity/blob/dev/docs/decisions.md)). Then the same manifest lever
-a second time, for the all-in-one only, pointed at the dashboard's `dependencies`:
-those are not devDependencies and the manifest is right to list them, but a runtime
-that starts the dashboard from a self-contained `.output` bundle resolves nothing
-from them, and they were 185 MB — including two prebuilt lightningcss bindings, one
-of which can never load ([D77](https://github.com/FullmetalBober/Indexterity/blob/dev/docs/decisions.md)). api **303 MB** (was 510),
-web **193 MB** (was 264), all-in-one **322 MB** (was 714), whose `node_modules` is
-now the api's 153 MB to the megabyte:
+Small images, and small on purpose. The api's images ship **no node_modules** at
+all ([D182](https://github.com/FullmetalBober/Indexterity/blob/dev/docs/decisions.md)): every entrypoint they run — the api, and its `migrate.js`,
+`rotate-key.js` and `set-plan.js` CLIs — is one esbuild bundle, so the runtime
+stage copies those four files, the api's `package.json` and its migrations, and
+nothing else. The dashboard ships its self-contained `.output` the same way. The
+base is most of what remains, so it is **`node:26-alpine`** (181 MB) instead of
+`node:26-slim` (252 MB). Nothing shipped links against the C library — no `.node`
+file anywhere, and the tunnel binary is static — so that is a base swap and not a
+musl rebuild — and `mongodb+srv://`, the one lookup that would care, is
+tested on musl rather than assumed ([D76](https://github.com/FullmetalBober/Indexterity/blob/dev/docs/decisions.md)). api **216 MB** (was 510),
+all-in-one **238 MB** (was 714), web **193 MB** (was 264):
 
 ```bash
 docker build -f apps/api/Dockerfile -t indexterity-api .

@@ -4515,35 +4515,32 @@ SIGTERM until the runtime SIGKILLs.
   (multi-stage), so api and web deploy independently.
 - **`deploy/all-in-one/Dockerfile`** — the same two builds in one image, both
   processes under a supervisor (§15.0).
-- **Production trees are installed, not pruned.** `deploy/prod-manifests.mts`
-  deletes `devDependencies` from every manifest in the pruned workspace and the
-  tree is reinstalled after the build. `--omit=dev` does not work here: `turbo
-  prune --docker` regenerates the lockfile with no `dev: true` markers, so npm
-  reads the whole graph as production and ships typescript, drizzle-kit,
-  @rolldown and esbuild. Measured, that was 284 MB of node_modules for 5 MB of
-  application code.
-- **The same script takes `--build-only <name>`**, which drops that package's
-  `dependencies` too, and the all-in-one passes `@repo/web`. The distinction is
-  not dev-vs-prod but *resolves-vs-does-not*: those are real dependencies and the
-  manifest is right to list them, but this image starts the dashboard from a
-  self-contained `.output` and never resolves a module from that tree. Left in, it
-  was 185 MB — `node_modules/@tanstack` at 27.6 MB and two prebuilt lightningcss
-  bindings, gnu and musl at 9.6 MB each, one of which can never load. Its
-  node_modules is now 153 MB, the api image's number to the megabyte, because
-  every runtime package the two share is declared by the api under its own name
-  (D77). A `--build-only` name that matches no manifest is an error rather than a
-  no-op, so renaming a workspace package cannot silently restore the tree.
-- **The base is `node:26-alpine`**, which after the above is most of each image:
-  181 MB against `node:26-slim`'s 252, so 71 MB off all three. A base swap rather
-  than a musl rebuild, because the shipped api tree holds no `.node` file it loads —
-  checked on the built image. Since Sentry 11 (D181) it holds one, oxc-parser's
-  prebuilt musl binding from the SDK's build-time bundler plugins, which nothing at
-  runtime requires. What had to be *tested* rather than reasoned about is
-  the resolver: this product dials customer clusters by hostname and
-  `mongodb+srv://` is an SRV lookup, so all three mongo majors' integration suites
-  were run on musl through a real `mongodb+srv://` string (D76). The images are now
-  api **303 MB**, web **193 MB** and all-in-one **322 MB** — the all-in-one being
-  the api image plus the 15 MB of `.output` it also serves.
+- **The images ship no node_modules** (D182). Every entrypoint the api's images
+  run — `main.js`, and the `migrate.js`, `rotate-key.js` and `set-plan.js` CLIs —
+  is one esbuild bundle (`apps/api/scripts/bundle.mts`), so the runtime stages copy
+  those four files, `apps/api/package.json` (version.ts reads it) and
+  `apps/api/drizzle/` (the migrator does), and nothing else. The all-in-one adds
+  the dashboard's `.output`, which nitro makes self-contained, the tunnel binary
+  and the supervisor. Before that, the production tree was reinstalled from
+  stripped manifests (D73, D77), because `--omit=dev` does nothing after `turbo
+  prune --docker`: the regenerated lockfile carries no `dev: true` markers. With
+  Sentry 11's build tooling in it, that tree had reached 305 MB.
+- **What guards it.** A package the bundles still need at run time is a
+  `MODULE_NOT_FOUND` that only an image shows, so the integration suite runs the
+  bundles from a copy staged outside the repository (`integration/global-setup.ts`)
+  rather than from `dist/`, where the repository's node_modules would answer for
+  them.
+- **The base is `node:26-alpine`**, which is most of each image: 181 MB against
+  `node:26-slim`'s 252, so 71 MB off all three. A base swap rather than a musl
+  rebuild, because nothing shipped links against the C library: the bundles are
+  JavaScript, there is no `.node` file anywhere, and the tunnel binary is static
+  (CGO off). What had to be
+  *tested* rather than reasoned about is the resolver: this product dials customer
+  clusters by hostname and `mongodb+srv://` is an SRV lookup, so all three mongo
+  majors' integration suites were run on musl through a real `mongodb+srv://`
+  string (D76). The images are api **216 MB** and all-in-one **238 MB** (D182),
+  the all-in-one being the api image plus the dashboard's `.output` and the tunnel
+  binary; web was **193 MB** when last measured (D76).
 - **`apps/agent/Dockerfile`** — the distributable agent (phase 2).
 - **docker-compose** (dev) — `postgres` + `api` + `web`, with **hot
   reload** via bind mounts and Turbo watch. PostgreSQL runs in compose. No proxy
