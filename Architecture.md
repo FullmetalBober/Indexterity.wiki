@@ -4535,8 +4535,10 @@ SIGTERM until the runtime SIGKILLs.
   no-op, so renaming a workspace package cannot silently restore the tree.
 - **The base is `node:26-alpine`**, which after the above is most of each image:
   181 MB against `node:26-slim`'s 252, so 71 MB off all three. A base swap rather
-  than a musl rebuild, because the shipped api tree holds no `.node` files at all —
-  checked on the built image. What had to be *tested* rather than reasoned about is
+  than a musl rebuild, because the shipped api tree holds no `.node` file it loads —
+  checked on the built image. Since Sentry 11 (D181) it holds one, oxc-parser's
+  prebuilt musl binding from the SDK's build-time bundler plugins, which nothing at
+  runtime requires. What had to be *tested* rather than reasoned about is
   the resolver: this product dials customer clusters by hostname and
   `mongodb+srv://` is an SRV lookup, so all three mongo majors' integration suites
   were run on musl through a real `mongodb+srv://` string (D76). The images are now
