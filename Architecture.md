@@ -5161,6 +5161,12 @@ adds a field and the way it fails is silent. It removes:
 - the same secrets encoded **inside a JSON string**, where key matching cannot
   see them: `password` in `{"email":…,"password":…}` is not a key of anything,
   it is characters in the middle of a scalar
+- the **values of a failed query** — the `params:` line of Drizzle's
+  `Failed query:` message, to the end of the line so the stack after it survives
+  (#579). better-auth logs that message on every database error and the console
+  integration makes the log line a breadcrumb, so a sign-in whose database went
+  away was measured sending the user's email in its last two breadcrumbs; a
+  session token or a verification code would have gone the same way
 
 #### `sendDefaultPii: false` is not what its name promises
 
@@ -5185,6 +5191,14 @@ All are turned off, and the request body is **also** dropped whole in
 `beforeSend`, because setting `httpBodies: []` did not stop it arriving — measured
 twice. The option is kept because it is the documented control and should one day
 work; the scrub is what actually holds.
+
+Sentry 11, which the api runs since Nest 12 required it (D181), goes the other
+way: it removed `sendDefaultPii` and made an omitted `dataCollection` key mean
+*collect*, including the client-address headers the scrubber has no rule for. So
+the shared defaults now state every category, and a type test fails the build if
+the SDK offers one they do not name. Measured on the built api, a reported 500
+carries what it did on 10.69: the body as `[redacted]`, no cookie, no address
+header.
 
 #### better-auth answers its own failures
 

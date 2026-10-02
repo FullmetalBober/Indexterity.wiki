@@ -546,8 +546,10 @@ about somebody else's network.
 MongoDB and Postgres URIs whole — hosts included, because a replica set's member
 list is the customer's infrastructure and `+srv` resolves to it — plus the
 credentials of any other URI, any field named like a secret (a superset of the
-Fastify logger's redact list), and the same secrets encoded inside a JSON string,
-where key matching cannot see them. It walks the entire event rather than a list
+Fastify logger's redact list), the same secrets encoded inside a JSON string,
+where key matching cannot see them, and the values of a failed query — the
+`params:` line better-auth logs on a database error, which reaches Sentry as a
+breadcrumb. It walks the entire event rather than a list
 of known fields, because the way a field list fails is silently, on the day the
 SDK adds a field. Unit-tested against a seeded event carrying the string in every
 place one could hide.
