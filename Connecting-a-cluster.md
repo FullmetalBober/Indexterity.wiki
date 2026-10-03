@@ -206,6 +206,40 @@ DETAIL:  1 object in database postgres
 and the `DROP ROLE` still fails, naming the next. Both measured on PostgreSQL
 18.4.
 
+### When a release can use one more privilege
+
+The role is created once, from an admin string that is never kept, so a release
+that can do more with one more action cannot add it to a role that already
+exists. What happens instead:
+
+- **Nothing breaks.** A privilege a release adds is always optional: the one
+  feature it serves stays off — and says why, in the activity trail — until it is
+  granted. A test holds every engine to that.
+- **You are told, once.** The cluster's pages show a notice naming each new
+  privilege and what it turns on, the cluster's settings explain how to grant it,
+  and the owners get one mail per release that adds something. Admin credentials
+  hold everything already and are never told.
+- **One statement grants it**, on a role Indexterity created — for 0.29.0's
+  `enableProfiler`:
+
+  ```js
+  db.getSiblingDB("admin").grantPrivilegesToRole("indexterityEngine",
+    [{"resource":{"db":"","collection":""},"actions":["enableProfiler"]}])
+  ```
+
+  On a role you made yourself, add the action to it as in sections 1 and 2.
+- **Or upgrade it from the dashboard.** Settings → Connection takes an admin
+  string for the same cluster, uses it once to bring the role to today's
+  definition, checks the result with the stored credentials, and forgets the
+  string — provisioning's terms. The admin needs `userAdminAnyDatabase`, or
+  `viewRole`, `grantRole` and `revokeRole` on every database **including
+  `config`**: the role reads `config.collections`, so the same three on
+  `{db: "", collection: ""}` are refused (measured on 7.0).
+- **Not granting it is an answer too.** "Mark as reviewed" removes the notice and
+  changes nothing on the cluster. Opening the credentials card after granting by
+  hand clears it as well, because that card asks the cluster what the credentials
+  actually hold.
+
 ### SQL Server
 
 The same offer, with SQL Server's own vocabulary. An admin string that can

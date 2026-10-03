@@ -63,6 +63,13 @@ merge is tagged `vX.Y.Z`, and the GitHub Release is written from the commits it
 carried. `release.yml` waits on the tag and nothing publishes from a branch, so
 what a cluster pulls cannot move because something merged.
 
+A release that adds a privilege to a provisioned role says so in its notes,
+because the owners of every cluster connected before it are being asked for
+something. The notes name the privilege, what it turns on, and that nothing breaks
+without it (D184). `version:set` prints the list when it numbers the release, and
+refuses a change in `mongo/role.ts` labelled for a later release than the one
+being cut: everything in the tree ships in it.
+
 `version:check` is what makes it safe rather than careful. One version lives in
 seventeen places, and `release.yml` runs the check against the **tag** before it
 builds or installs anything — so a tag cannot claim a version the tree does not

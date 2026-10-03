@@ -375,6 +375,17 @@ the window ends, a profiler someone turned off is not turned back on, and removi
 the action from the role turns the whole behaviour off — the check then reports
 it was skipped, and nothing else changes.
 
+**The role only ever grows when its owner hands over an admin string for it**
+(D184). A release that can use one more privilege makes it optional, tells each
+cluster once, and offers either the statement that grants it or an upgrade on
+provisioning's terms: the admin string is used for that one operation, refused
+if it names none of the cluster's hosts, and never stored; the result is checked
+with the stored credentials; and the act is in the security trail as
+`CLUSTER_ROLE_UPGRADED`, marked severe because it widens what a credential the
+control plane holds may do. The upgrade replaces the role's privileges with
+today's definition, so it ends exactly as a cluster provisioned today would have
+it — including dropping anything granted to that role by hand.
+
 The SQL Server login is the same promise in that engine's terms: `VIEW SERVER
 STATE`, `VIEW DATABASE STATE`, and `ALTER` on each schema that owns tables — no
 `SELECT`, so a plain read of a customer table comes back as Msg 229. `ALTER` is

@@ -2652,7 +2652,7 @@ db.getSiblingDB("admin").createRole({
         "listCollections", "listIndexes",     // discover
         "indexStats", "collStats",            // usage + size + latency → ROI
         "createIndex", "dropIndex", "collMod", // act (collMod = hide before drop)
-        "enableProfiler"                      // watch a hidden index's failures (D183)
+        "enableProfiler"                      // 0.29.0: watch a hidden index's failures (D183)
       ] },
     // The only find grants are metadata namespaces:
     { resource: { db: "", collection: "system.profile" }, actions: ["find"] },
@@ -2665,6 +2665,24 @@ db.getSiblingDB("admin").createRole({
 Where direct role creation is not possible (Atlas manages users through its own
 UI/API; the endpoint maps that failure to a 422 with guidance), create the same
 role there manually and connect with the scoped string instead.
+
+**The role is versioned** (D184, #599). `mongo/role.ts` holds the base role and
+`ROLE_CHANGES`: every privilege a release added since, with its revision, the
+release that asked for it, and the diagnose check that reports it.
+`ENGINE_PRIVILEGES` is derived from the two, so a privilege has no other way in.
+Each cluster stores `privileges_revision`, how far along that list its
+credentials are known to be, raised and never lowered. The difference drives a
+banner, a section on the connection card, one mail per revision, a runnable
+`grantPrivilegesToRole` for a role of ours, and an upgrade that takes an admin
+string once. Two tests keep it honest:
+
+- `role.test.ts`: every change is a WORKLOAD check;
+- `registry.test.ts`: each engine's CORE and APPLY keys are frozen, and an
+  engine with changes can upgrade.
+
+`version:set` reads the list off the syntax tree, refuses a change labelled with
+a later release than the one being cut, and prints what the release notes must
+name.
 
 - `createIndex` builds the index under server authority, so **no read grant is
   needed** — the role never exposes document contents.
