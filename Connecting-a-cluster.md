@@ -85,6 +85,15 @@ database's `system.profile` collection and enable the profiler
 is the richer source below 8.0 — it records the plan summary, the documents
 walked, whether a blocking in-memory sort ran, and the client's app name.
 
+The profiler also powers the two drop safeguards on any version: it is the only
+record of an index named by `hint()`, and of an operation that **failed** while
+an index was hidden. The second needs the profiler to keep fast operations, and
+a slow-ms threshold does not: a hint at a hidden index fails in 0 ms. At level 1
+with a threshold the failed-operations check still runs, but the audit line says
+it could only see slow failures; at level 2 it sees them all. With the profiler
+off, every hide says `failed operations not watched: the profiler is off on <db>`
+and the drop says the check was skipped.
+
 ### What `serverStatus` exposes
 
 `serverStatus` is optional and sits outside the index-only story, so it is worth

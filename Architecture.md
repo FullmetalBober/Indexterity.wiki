@@ -1092,10 +1092,49 @@ Four verdicts, for the same reason the latency side has more than two:
   to veto every drop on it forever.
 - **`CLEAN`** — nothing *seen* since the hide. Never "nothing happened":
   `system.profile` is capped, so the source reports its own reach and absence is
-  only a claim within it.
+  only a claim within it. The reach is the whole ring's oldest entry, since one ring
+  per database holds every collection's operations. And a clean window carries what
+  its source was set up **not** to record, because that can be the very thing asked
+  about (below).
 - **`UNAVAILABLE`** — no source, so no question was asked. Written into the audit
   line like the others, because a gate that ran and cleared the drop must not read
-  the same as a gate that never ran (D19).
+  the same as a gate that never ran (D19), and it names its cause (#596).
+
+**A window can be real and still blind** (#596). A MongoDB profiler at level 1 keeps
+operations slower than `slowms`, and a failed operation is fast: a hint at a hidden
+index fails in 0 ms. On mongod 6.0, 7.0, 8.2 and 9.0 a level-1 profiler with no
+filter recorded **none** of those failures, so before #596 any namespace with a slow
+query in the ring read `CLEAN` over a window that could not have seen a failure. The
+collector reads the profiler's settings (`profile: -1`, readable with the engine
+role) and says what they miss:
+
+| settings | what it records of a fast failure |
+|---|---|
+| level 2 | all of it; level 2 overrides `sampleRate` too (50 of 50 kept at 0.01) |
+| level 1, `slowms` 0 | all of it (10 of 10) |
+| level 1, `slowms` > 0, no filter | **nothing** — the line names the threshold |
+| level 1 with a filter | whatever the filter selects; the customer's to describe |
+| level 0 | nothing new; only what is still in the ring from before |
+
+SQL Server's equivalent is the capture mode: below `QUERY_CAPTURE_MODE = ALL` the
+store keeps the queries it judges frequent, and the line says so.
+
+What the audit trail says, so a skipped check never reads like an error:
+
+| when | line |
+|---|---|
+| hide, no source | `failed operations not watched: the profiler is off on app` |
+| hide, partial source | `failed operations only partly watched: the profiler on app keeps only operations slower than 100 ms, and a failed one is fast` |
+| drop, no source | `failed-operations check skipped: <reason>` |
+| drop, partial source, none seen | `no failed operations seen since the hide, but <blind spot>` |
+
+The causes, per engine: MongoDB — the credentials cannot read `system.profile`, the
+profiler is off, or it has recorded nothing yet. Through mongos the read reaches the
+database's primary shard's ring, but `profile: -1` answers for mongos itself, which
+always says level 0 (probed with the shard at level 2), so there the line says the
+settings cannot be read rather than that the profiler is off. SQL Server — Query Store is off, its
+settings are unreadable, or it holds no plan that reads the table; PostgreSQL — no
+source exists, and nothing is hidden there anyway.
 
 Errors are checked **before** latency, and before the observation window is required
 to be complete. A slowdown can wait for the window to fill; an outage cannot.
