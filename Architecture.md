@@ -601,8 +601,8 @@ it has a separate fix; one job on connect settles it without touching steady-sta
 load.
 
 **Except for a cluster whose collect does not fit an hour, which is paced** (#571,
-D179). A collect gets `CLUSTER_PASS_BUDGET_MS`, five minutes, and one that needed
-longer used to be abandoned every hour, forever, collecting nothing. Now its budget
+D179). A collect gets five minutes, and one that needed longer used to be
+abandoned every hour, forever, collecting nothing. Now its budget
 and its interval stretch by the same factor — ten minutes every two hours, then
 twenty every four — so the share of the single worker slot it may take never
 moves; only the twenty minutes can now finish. `cluster_pass_timings.tier` holds
@@ -1499,9 +1499,8 @@ wrong, because the counters it compares are **cumulative since mongod started**.
   `mssql/client.ts` splits `buildMssqlPool` out of `mssqlPool` for no reason
   except that asserting a listener needs no server while `connect()` does.
 
-  **A read-only pass also has a wall clock** (#407, D118). `CLUSTER_PASS_BUDGET_MS`
-  (default five minutes, matching the tick) bounds `collect`, `classify`,
-  `suggest` and `probe`; a pass that outruns it is abandoned under the
+  **A read-only pass also has a wall clock** (#407, D118). Five minutes,
+  matching the tick, bounds `collect`, `classify`, `suggest` and `probe`; a pass that outruns it is abandoned under the
   `TIMED_OUT` reason and retried on the next tick rather than immediately. A
   collect or suggest that keeps not fitting is paced instead of abandoned
   forever (#571, #588, D179, §6.3 Cadence): up to four budgets, every four
