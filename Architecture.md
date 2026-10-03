@@ -621,6 +621,15 @@ slots it covers instead of crediting it all to the one it starts in. A paced
 collect's lock is released at three of its longest budget, an hour, rather than
 three base budgets. The Passes panel says when a cluster is paced and why.
 
+**`suggest` is paced the same way, on a tier of its own** (#588, D179). The two
+are slow for different reasons — a SQL Server cluster that collects in under a
+minute can need half an hour to analyse — so one tier for both would slow the
+half that fits. A suggest is enqueued three ways (the hourly dispatch, the end of
+every collect, a probe that finds read pressure), so the pace is checked in the
+handler itself: one that is not due stands down and records nothing. Its tier is
+decided by the analysis alone, the part its budget covers, so a long instant
+build behind it shows as an `instantBuild` phase and does not pace the analysis.
+
 **Storage does not stop scaling with the cadence — only half of it does.** An
 earlier version of this page claimed otherwise, and measurement on real data says
 no:
@@ -1494,8 +1503,9 @@ wrong, because the counters it compares are **cumulative since mongod started**.
   (default five minutes, matching the tick) bounds `collect`, `classify`,
   `suggest` and `probe`; a pass that outruns it is abandoned under the
   `TIMED_OUT` reason and retried on the next tick rather than immediately. A
-  collect that keeps not fitting is paced instead of abandoned forever (#571,
-  D179, §6.3 Cadence): up to four budgets, every four hours. It
+  collect or suggest that keeps not fitting is paced instead of abandoned
+  forever (#571, #588, D179, §6.3 Cadence): up to four budgets, every four
+  hours. It
   frees the worker slot — with `WORKER_CONCURRENCY` at 1, a pass that cannot
   finish otherwise keeps the whole fleet queued behind it, which is what it was
   found doing in production — **and, since #454, cancels what the pass had
@@ -2187,7 +2197,11 @@ two it is now measurable rather than arguable: see the phase report above.
 
 All five are optional port members, SQL Server's alone: `collectSnapshots` and
 the probe use them where they exist and the per-collection reads where they do
-not. MongoDB implements none, because `listIndexes`, `$indexStats` and
+not. The probe reads latency through a bounded form,
+`latencyByCollectionWithin(database, 250)` (#588, D146): it answers when at most
+250 plans are unseen and otherwise gives the database up to the collect — keeping
+what it shipped — because a cold store is the collect's to warm and the probe is
+the five-minute signal. MongoDB implements none, because `listIndexes`, `$indexStats` and
 `$collStats` are per-collection commands with no database-wide form and each is
 one cheap round trip anyway. The maps are keyed by `schema.table` — the string
 `listCollectionNames` returns — since an index name is unique per table and not
