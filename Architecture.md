@@ -1128,6 +1128,48 @@ What the audit trail says, so a skipped check never reads like an error:
 | drop, no source | `failed-operations check skipped: <reason>` |
 | drop, partial source, none seen | `no failed operations seen since the hide, but <blind spot>` |
 
+#### Indexterity keeps the profiler on for the window (D183, #596)
+
+Most clusters run with the profiler off, which left the check above with nothing
+to read: 0 of 36 hides on the hosted deployment ever recorded a baseline. So on
+MongoDB, for every database holding a drop in flight (APPROVED or HIDDEN),
+Indexterity turns the profiler on itself — level 1 with a filter of four clauses:
+
+| clause | why |
+|---|---|
+| what the database kept before — its own filter, else `millis >= slowms` with `$sampleRate` | a filter **replaces** `slowms` for the slow-query log as well as the profiler (measured: with a failures-only filter a 250 ms query was neither logged nor profiled), and Atlas's Performance Advisor reads that log |
+| `ok: 0` or an `errCode` on the watched collections | the failures |
+| `hint()` at the indexes not hidden yet — as a name, as `{$hint: name}` (updates and deletes) and as a key pattern | a hinted index is refused before the hide instead of failing after it |
+| `ns` equal to `indexterity$<json>` — never matches | the marker: owner, prior settings (BSON, base64), and since when each collection is watched |
+
+The marker is what makes the watch safe to leave on a cluster. A restore puts
+back exactly what was there; the filter says whose it is to anyone who reads it;
+and a person can be told apart from a restart — `setProfilingLevel(0)` keeps the
+filter, a restart clears it — so a profiler somebody turned off stays off. Another
+registration's marker is left alone, `slowms` 0 is declined (copying it would
+profile everything), and a level-2 profiler is complete already and untouched.
+`failure_watches` lists the databases to give back once nothing needs them;
+finalize does that hourly.
+
+**The hide waits a day** for a baseline (`FAILURE_BASELINE_MS`): `INTRODUCED`
+needs a clean *before*, and a nightly job that fails on its own must not read as
+the hide's doing. It costs nothing in practice — hides happen only inside the
+daily change window — and nothing at all where the database's own profiler
+already records everything. Hints are checked hourly while they are recorded,
+because the hint clause logs every such query too.
+
+**Per node.** A replica set's members are armed, read and given back one by one:
+a filter set through the set's connection reached the primary alone, and a
+failure routed to a secondary landed in that secondary's ring only. Through
+mongos, `profile: 1` is refused (BadValue), so a sharded cluster says why it is
+unwatched.
+
+**What it costs** while a window runs: operations slower than `slowms` are
+written to `system.profile` (at level 0 they were only logged), and failures and
+hints on the watched collections appear as slow-query lines. The privilege is the
+opt-in — `enableProfiler`, in the provisioned role and diagnosed as optional;
+without it the HIDE line says the check cannot be watched and why.
+
 The causes, per engine: MongoDB — the credentials cannot read `system.profile`, the
 profiler is off, or it has recorded nothing yet. Through mongos the read reaches the
 database's primary shard's ring, but `profile: -1` answers for mongos itself, which
@@ -2609,7 +2651,8 @@ db.getSiblingDB("admin").createRole({
       actions: [
         "listCollections", "listIndexes",     // discover
         "indexStats", "collStats",            // usage + size + latency → ROI
-        "createIndex", "dropIndex", "collMod" // act (collMod = hide before drop)
+        "createIndex", "dropIndex", "collMod", // act (collMod = hide before drop)
+        "enableProfiler"                      // watch a hidden index's failures (D183)
       ] },
     // The only find grants are metadata namespaces:
     { resource: { db: "", collection: "system.profile" }, actions: ["find"] },

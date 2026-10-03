@@ -88,11 +88,16 @@ walked, whether a blocking in-memory sort ran, and the client's app name.
 The profiler also powers the two drop safeguards on any version: it is the only
 record of an index named by `hint()`, and of an operation that **failed** while
 an index was hidden. The second needs the profiler to keep fast operations, and
-a slow-ms threshold does not: a hint at a hidden index fails in 0 ms. At level 1
-with a threshold the failed-operations check still runs, but the audit line says
-it could only see slow failures; at level 2 it sees them all. With the profiler
-off, every hide says `failed operations not watched: the profiler is off on <db>`
-and the drop says the check was skipped.
+a slow-ms threshold does not: a hint at a hidden index fails in 0 ms.
+
+You do not have to run the profiler for them. With `enableProfiler` in the role
+(section 2), Indexterity turns it on itself for a database while a drop there is
+in flight — failed operations and hints only, your slow-query log kept as it was,
+your settings given back afterwards — and waits a day of that before hiding, so a
+failure after the hide has something to be compared against. A database whose
+profiler already runs at level 2 needs neither. Without the action, every hide
+says `failed operations not watched: …` and why, and the drop says the check was
+skipped.
 
 ### What `serverStatus` exposes
 
@@ -111,13 +116,16 @@ rest: the cluster onboards clean without it and only loses the health probe.
 
 ## 2. Live-manage (after "Go live")
 
-Adds the three index write operations — still nothing that touches documents:
+Adds the three index write operations — still nothing that touches documents —
+and, optionally, `enableProfiler`, which lets Indexterity watch a hidden index's
+queries for failures (above):
 
 ```js
 use admin
 db.grantPrivilegesToRole("indexterityAnalyze", [
   { resource: { db: "", collection: "" },
-    actions: ["createIndex", "dropIndex", "collMod"] }, // collMod = hide/unhide
+    actions: ["createIndex", "dropIndex", "collMod", // collMod = hide/unhide
+              "enableProfiler"] },                    // optional: the failure watch
 ])
 ```
 

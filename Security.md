@@ -363,6 +363,18 @@ see the decision log's open items.
 `find` on `system.profile` and `config.collections` alone. The admin string used
 to create it is used once and never persisted.
 
+It also holds `enableProfiler`, and that one changes something on your server, so
+it is worth spelling out (D183). While a drop is in its observe window, the
+profiler on that database runs at level 1 with Indexterity's filter: failed
+operations and `hint()` on the watched collection, plus whatever the database
+recorded or logged before — so operations slower than `slowms` are written to
+`system.profile` for the window, where at level 0 they were only logged. Profiler
+entries carry query literals, and the role could already read `system.profile`;
+what is new is that there is something in it. The settings are given back when
+the window ends, a profiler someone turned off is not turned back on, and removing
+the action from the role turns the whole behaviour off — the check then reports
+it was skipped, and nothing else changes.
+
 The SQL Server login is the same promise in that engine's terms: `VIEW SERVER
 STATE`, `VIEW DATABASE STATE`, and `ALTER` on each schema that owns tables — no
 `SELECT`, so a plain read of a customer table comes back as Msg 229. `ALTER` is
