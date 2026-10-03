@@ -215,10 +215,18 @@ exists. What happens instead:
 - **Nothing breaks.** A privilege a release adds is always optional: the one
   feature it serves stays off — and says why, in the activity trail — until it is
   granted. A test holds every engine to that.
-- **You are told, once.** The cluster's pages show a notice naming each new
-  privilege and what it turns on, the cluster's settings explain how to grant it,
-  and the owners get one mail per release that adds something. Admin credentials
-  hold everything already and are never told.
+- **You are told once, and only if you lack it.** The hourly collect asks the
+  cluster what the credentials hold, over the connection it already has open.
+  Credentials that hold the privilege already are never told. Admin strings
+  qualify, and so do broad built-in roles: Atlas's `atlasAdmin` carries
+  `enableProfiler` through `dbAdminAnyDatabase`. Credentials found to lack it get
+  three things:
+  - a notice on the cluster's pages naming the privilege and what it turns on;
+  - an explanation in the cluster's settings of how to grant it;
+  - one mail to the owners.
+
+  The check repeats every collect while the privilege is missing, so a grant run
+  by hand clears the notice within the hour.
 - **One statement grants it**, on a role Indexterity created — for 0.29.0's
   `enableProfiler`:
 
@@ -237,8 +245,8 @@ exists. What happens instead:
   `{db: "", collection: ""}` are refused (measured on 7.0).
 - **Not granting it is an answer too.** "Mark as reviewed" removes the notice and
   changes nothing on the cluster. Opening the credentials card after granting by
-  hand clears it as well, because that card asks the cluster what the credentials
-  actually hold.
+  hand clears it at once, rather than at the next collect, because that card asks
+  the cluster what the credentials actually hold.
 
 ### SQL Server
 

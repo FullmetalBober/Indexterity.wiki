@@ -2670,11 +2670,18 @@ role there manually and connect with the scoped string instead.
 `ROLE_CHANGES`: every privilege a release added since, with its revision, the
 release that asked for it, and the diagnose check that reports it.
 `ENGINE_PRIVILEGES` is derived from the two, so a privilege has no other way in.
-Each cluster stores `privileges_revision`, how far along that list its
-credentials are known to be, raised and never lowered. The difference drives a
+Each cluster stores two numbers along that list, both raised and never lowered:
+
+- `privileges_revision`: how far its credentials are known to hold.
+- `privileges_checked_revision`: how far they have been checked. The collect does
+  the check over the session's open connection (`EngineSession.checkPrivileges`),
+  on any cluster with something not yet held.
+
+Only a change past the first and within the second, known missing, drives a
 banner, a section on the connection card, one mail per revision, a runnable
 `grantPrivilegesToRole` for a role of ours, and an upgrade that takes an admin
-string once. Two tests keep it honest:
+string once. A change nobody has checked is not shown: broad built-in roles such
+as Atlas's `atlasAdmin` already hold most of what a release adds. Two tests keep it honest:
 
 - `role.test.ts`: every change is a WORKLOAD check;
 - `registry.test.ts`: each engine's CORE and APPLY keys are frozen, and an
