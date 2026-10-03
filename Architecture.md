@@ -1559,6 +1559,19 @@ wrong, because the counters it compares are **cumulative since mongod started**.
   is the identity the pool already dooms an entry on when credentials rotate,
   bounded by an LRU because nothing discards it for us any more.
 
+  **Then the bound itself was the problem** (#588, D146). It was fifty thousand
+  attributions, about 12 MiB measured rather than the "single-digit megabytes"
+  assumed, and it evicted whole databases: a production store that grew past it
+  lost a database of ~5,000 plans per overflow, re-shipped them on the next pass
+  and went over again, so the probe and the collect both timed out shipping XML
+  they had shipped an hour before. The ceiling is now ten percent of the heap
+  limit (8–256 MiB) in estimated bytes per entry (~30 MiB on the 512 MB
+  all-in-one). Eviction drops individual plans, oldest first, from the least
+  recently written database, into a copy so a pass holding the old map keeps it,
+  and logs at most once a minute when it gives plans up. The same entry now
+  carries what suggest reads off the plan, so either pass's shipping serves the
+  other.
+
   **What it found first** (#470, D144). Within minutes of deploying: `collect:
   latencyByCollection 279s/9 (still running), queryStore:planXml 268s/1 (still
   running), hintedByCollection 6s/8, queryStore:catalog 5s/9`. Not round trips —
@@ -2168,13 +2181,13 @@ pasted connection string is detected from its scheme
 | Counter start (`since`) | `accesses.since`, per member | `sqlserver_start_time` + the ops-went-backwards rule (§9.3) | `stats_reset`, falling back to `pg_postmaster_start_time()` — a **crash NULLs `stats_reset`** rather than restamping it, so null is ambiguous and the postmaster time is the floor under both |
 | Sizes + row counts | `$collStats storageStats` | `sys.dm_db_partition_stats`, **once per database** since #461 |  `pg_relation_size` / `pg_stat_user_tables` |
 | Read/write latency | `$collStats latencyStats` | Query Store runtime stats, attributed per table by plan-XML match — **once per database** since #454: each plan's tables are read off its XML once and remembered by `(plan_id, query_plan_hash)`, so a warm collect is three numeric reads a database where it was two whole-store scans a table (measured: the XQuery alternative cost 21 s a database, D138) | `pg_stat_statements` aggregated per table, attributed **by text** — no plan store exists and the view carries no relation column. The weakest signal in the product, and tolerable only because consumers compare it against itself and the read-latency gate does not run on this engine |
-| Workload shapes | `$queryStats` / profiler | Query Store plan XML — structured predicates, sorts, embedded missing-index suggestions (§9.3) | `pg_stat_statements` normalized SQL, **parsed**. Refuses joins, subqueries, CTEs, `OR` and expression predicates rather than guessing: a wrong shape becomes an index somebody pays for |
+| Workload shapes | `$queryStats` / profiler | Query Store plan XML — structured predicates, sorts, embedded missing-index suggestions (§9.3), parsed once per plan and kept with its attribution since #588, so a warm suggest ships only plans it has not read | `pg_stat_statements` normalized SQL, **parsed**. Refuses joins, subqueries, CTEs, `OR` and expression predicates rather than guessing: a wrong shape becomes an index somebody pays for |
 | Hinted indexes | `hint()` in `$queryStats` | `WITH (INDEX(…))` in statement texts + forced Query Store plans, read once per database (#454) | none. Core has no hint syntax, and `pg_hint_plan`'s lives in a comment `pg_stat_statements` normalizes away |
 | Reversible hide | `collMod hidden: true` | `ALTER INDEX … DISABLE` (undo = `REBUILD`; §9.3) | **none available.** `hypopg_hide_index` hides only from non-executing `EXPLAIN` (measured); clearing `pg_index.indisvalid` works but needs superuser and cannot be delegated. `hideIndexes: false` |
 | Online create | `createIndex` | `WITH (ONLINE = ON)` where the edition has it | `CREATE INDEX CONCURRENTLY` — and its failure leaves an **invalid index** the planner ignores while writes still maintain it, which nothing cleans up but the executor |
 | Scoped user | `createRole` + `createUser` | `CREATE LOGIN/USER` + `VIEW SERVER STATE` + `VIEW DATABASE STATE` + `ALTER` per schema (§9.3) | `CREATE ROLE` + `pg_monitor` + CONNECT + USAGE — **analysis only.** There is no index DDL grant to add: only a table's owner may alter its indexes (`GRANT ALL` and pg 17's `MAINTAIN` both refuse), and an owner can read the table |
 | Server health | `serverStatus` counters | `sys.dm_os_performance_counters` + `sys.dm_os_waiting_tasks`, on different thresholds (§9.3) | `pg_stat_user_tables` scans, `temp_files` for `scanAndOrder` (understates, never overstates), `pg_stat_activity` lock waits, and `shared_buffers` for `residentMb` — which is **not** resident memory |
-| Age-based purge | recurring `deleteMany({ts: {$lt}})` in the profiler | recurring `DELETE … WHERE ts < …` in Query Store plans (§9.3) | `pg_stat_statements` DELETE shapes |
+| Age-based purge | recurring `deleteMany({ts: {$lt}})` in the profiler | recurring `DELETE … WHERE ts < …` in Query Store plans (§9.3), read once per database with candidates filtered on the statement text (#588) | `pg_stat_statements` DELETE shapes |
 
 **Why "once per database" keeps appearing against SQL Server.** #454 batched the
 two Query Store reads because they were server WORK: each was a whole-store scan
