@@ -1824,13 +1824,25 @@ After each action, measure before/after and persist to `roi_metrics`:
 - Write-throughput delta (fewer indexes → faster writes).
 - Index-count trend.
 
-The dashboard headline is these hard numbers.
+The dashboard headline is these hard numbers, as four cards (#608):
+
+- **Reclaimable**: what the open drops would free, in every state from
+  proposed to hidden, with how many wait for review and how many are under way.
+  It is summed by the api (`listRecommendations` → `summary`) because the list
+  is capped. It used to be a sum of the PROPOSED rows the page held. On every
+  production cluster those were builds, which free nothing, while the approved
+  drops waited in APPROVED and HIDDEN, so it read `0 KB`.
+- **Reclaimed**: bytes freed and indexes dropped, from `roi_metrics`.
+- **Built**: indexes the engine built and has not rolled back, with the scanning
+  they removed once that has been measured (§8.4).
+- **Scanning to fix**: the documents per week examined by the scanning shapes an
+  open build answers (§8.3), seen in the last week. This is the work the builds
+  waiting for review or for the change window are there to take off the cluster.
 
 ### 8.1 The number ROI cannot report — total index bytes over time
 
-Every figure above is **cumulative**. They count what the engine removed, so
-they only ever climb, and none of them can answer the question an owner has
-after a month: *is my index footprint smaller than it was, net of everything the
+Reclaimed is **cumulative**. It counts what the engine removed, so it only
+ever climbs, and it cannot answer the question an owner has after a month: *is my index footprint smaller than it was, net of everything the
 application added in the meantime?* A cluster where we freed 4 GB while the app
 added 6 GB has a triumphant ROI card and a bill that went up, and nothing on the
 dashboard used to show it (#160).
@@ -2165,6 +2177,42 @@ a new gate silently vanishing from the filter that exists to show it.
 `clusters.blocked_reason` is: adding a gate should be a constant rather than a
 migration, and an outcome written by a newer worker than the api reading it must
 render as itself with no explanation rather than fail the page it is on.
+
+`proposed_index` names the shape's answer for `standing` as well as for
+`proposed` (#608): the live recommendation it was not proposed twice for. That
+is how a build finds its shapes once approval has taken it out of PROPOSED,
+because the ledger is rewritten every pass, and by the change window the shape
+reads `standing`.
+
+### 8.4 What a build changed (#608)
+
+Each index the engine built is shown with two measurements, both taken from data
+the collector already writes:
+
+- **Reads on its collection**, over the week before the build against the week
+  after it, from `latency_samples`. The comparison sums every interval between
+  consecutive readings that lies wholly inside a window and divides once, so a
+  busy hour outweighs a quiet one. An interval straddling the build belongs to
+  neither side, and one spanning a counter reset is skipped as it is on the
+  charts. A week is used because traffic has a weekly shape. Below
+  `MIN_READS_TO_COMPARE` (1,000) on either side the dashboard says too few to
+  compare and draws no percentage: a dev cluster measured 157 reads before a
+  build and 29 after, and the averages moved by half. These are the whole
+  collection's reads, so a build that fixed one query of many moves them only by
+  that query's share. On the hosted deployment, `userId_1` took one
+  collection's reads from 0.90 ms to 0.31 ms over about 90k reads a week on each
+  side.
+- **The scanning it was for.** At the build, `served_shape_digests` and
+  `baseline_weekly_docs_examined` record the shapes whose `proposed_index` is
+  the index, seen in the last week, and the documents they examined a week. A
+  shape the index serves is no longer a scanning shape, so the ledger stops
+  writing it. The shapes still being written are the ones the build did not
+  fix, and that is the only "after" there is. The answer waits a day after the
+  build (`SCANS_SETTLE_MS`), because the profiler is a ring and still holds
+  scans from before the build, and until the workload has been read end to end
+  after that day (the WORKLOAD analysis note). Until then it is shown as not yet
+  checked, never as none: not having looked is not having found nothing. Builds
+  made before #608 have no record and show reads only.
 
 
 
@@ -4427,9 +4475,15 @@ sentence `latency-series.ts` had been split out to stop it saying, from one laye
 below where the choice was actually made. Half the cap per metric so the payload
 does not double, ranked on *drawable* points rather than readings, tie-broken on
 namespace so the same cluster charts the same collections every load. The
-recommendations read returns the 500 highest-scoring — ordered in SQL, because a
-cap without an order is a random sample — plus a `total` the table prints as
-"showing the 500 highest-scoring of 4,000". That number is load-bearing: the
+recommendations read returns the 500 highest-scoring **open** ones — proposed, or
+on their way through hide, observe and build — ordered in SQL, because a cap
+without an order is a random sample, plus a `total` the table prints as "showing
+the 500 highest-scoring of 4,000". What is settled (built, dropped, rolled back,
+turned down) is not in it (D185): a built index used to sit in the same table as a
+proposal to build one, and settled rows scoring higher than the open ones could
+push new proposals past the cap. Those are the Activity trail's rows, and Parked's
+for a turned-down drop; a drop is undone from its row in the trail, which carries
+an `undoable` flag for exactly that. The `total` is load-bearing: the
 sorting and filtering below it are still client-side (D33), so without it the
 filter would claim authority over rows never sent. `getCollections` is left
 unbounded on the measurement. Server-side sort/filter/cursor params were priced
