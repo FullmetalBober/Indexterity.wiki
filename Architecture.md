@@ -2322,7 +2322,7 @@ pasted connection string is detected from its scheme
 |---|---|---|---|
 | Usage stats | `$indexStats` | `sys.dm_db_index_usage_stats` (reads = seeks+scans+lookups), **once per database** since #461 — and once per database per REPLICA, where it was once per table per replica |  `pg_stat_user_indexes.idx_scan` |
 | Counter start (`since`) | `accesses.since`, per member | `sqlserver_start_time` + the ops-went-backwards rule (§9.3) | `stats_reset`, falling back to `pg_postmaster_start_time()` — a **crash NULLs `stats_reset`** rather than restamping it, so null is ambiguous and the postmaster time is the floor under both |
-| Sizes + row counts | `$collStats storageStats` | `sys.dm_db_partition_stats`, **once per database** since #461 |  `pg_relation_size` / `pg_stat_user_tables` |
+| Sizes + row counts | `$collStats storageStats` | `sys.dm_db_partition_stats`, **once per database** since #461 — and in suggest since #614, where a pass asks for every table's storage in turn: inside a pass the first ask reads the whole database and the rest are answered from it, and a lone caller outside one still reads its own table |  `pg_relation_size` / `pg_stat_user_tables` |
 | Read/write latency | `$collStats latencyStats` | Query Store runtime stats, attributed per table by plan-XML match — **once per database** since #454: each plan's tables are read off its XML once and remembered by `(plan_id, query_plan_hash)`, so a warm collect is three numeric reads a database where it was two whole-store scans a table (measured: the XQuery alternative cost 21 s a database, D138) | `pg_stat_statements` aggregated per table, attributed **by text** — no plan store exists and the view carries no relation column. The weakest signal in the product, and tolerable only because consumers compare it against itself and the read-latency gate does not run on this engine |
 | Workload shapes | `$queryStats` / profiler | Query Store plan XML — structured predicates, sorts, embedded missing-index suggestions (§9.3), parsed once per plan and kept with its attribution since #588, so a warm suggest ships only plans it has not read | `pg_stat_statements` normalized SQL, **parsed**. Refuses joins, subqueries, CTEs, `OR` and expression predicates rather than guessing: a wrong shape becomes an index somebody pays for |
 | Hinted indexes | `hint()` in `$queryStats` | `WITH (INDEX(…))` in statement texts + forced Query Store plans, read once per database (#454) | none. Core has no hint syntax, and `pg_hint_plan`'s lives in a comment `pg_stat_statements` normalizes away |
@@ -2342,6 +2342,10 @@ deployment's Prod MSSQL cluster is 13 databases and **362 tables** reached over
 WireGuard; three statements a table is 1,086 a collect, and that collect stopped
 fitting in its five-minute budget and collected nothing for 19 hours. The MSSQL
 *Dev* cluster is larger by index count and fine — it is dialled directly.
+
+Suggest kept one storage statement per table until #614. It was 105–150 s of a
+175 s production suggest, at 416 tables, and every second of it kept the
+control plane's database awake on a plan that bills by the hour awake.
 
 **This did not make the tunnelled collect fit** (D141 revised, D143). The
 statement count fell 27× and the pass still timed out; the fleet's own comparison
@@ -4506,7 +4510,26 @@ writes to, and it reported the cut's blind spot as an absence of writes — the 
 sentence `latency-series.ts` had been split out to stop it saying, from one layer
 below where the choice was actually made. Half the cap per metric so the payload
 does not double, ranked on *drawable* points rather than readings, tie-broken on
-namespace so the same cluster charts the same collections every load. The
+namespace so the same cluster charts the same collections every load.
+
+**Both latency reads are folded in postgres since #614.** The payload the
+browser received was bounded, but the database read behind it was not. The
+summary selected every reading of every collection over the plan's whole window,
+and the series did the same over thirty days to keep eight collections. On the
+hosted deployment's busiest MongoDB cluster that was 2.8 MB plus 2.0 MB a load,
+measured with `EXPLAIN (ANALYZE, SERIALIZE)`. It was read again on every collect
+while the page was open, against a free plan allowing 5 GB of egress a month.
+
+- **The summary** is one row per collection: the first and the last measurable
+  window of each metric, picked out with `lag()` exactly as `summarizeLatency`
+  picks them from the rows (`insights/latency-folds.ts`). That is 11 kB.
+- **The series** is ranked before any reading is read. `chartableNamespaces`
+  ranks on counts (drawable read points, drawable write points, all points),
+  which postgres folds in 7 kB. The readings are then read for the chosen
+  collections only.
+- **The rules stay in `analysis/latency.ts`.** An integration test holds each
+  query to the function it reproduces, as classify's evidence is held (#485).
+ The
 recommendations read returns the 500 highest-scoring **open** ones — proposed, or
 on their way through hide, observe and build — ordered in SQL, because a cap
 without an order is a random sample, plus a `total` the table prints as "showing

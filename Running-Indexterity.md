@@ -340,6 +340,31 @@ idle pool clients close after pg's default 10 seconds, long before the compute
 does, and the dashboard's `LISTEN` is held only while somebody is watching
 (#223), in a tab that is actually shown (#548).
 
+**Measured on the hosted deployment in October 2026, 15 was not enough** (#614).
+Neon showed 11.5 CU-hours after three and a half days, about 100 a month. Each
+of the four fast-pass occurrences an hour keeps the compute up for five minutes
+after it ends, and the hourly passes add their own length on top. With
+`FAST_PASS_INTERVAL_MINUTES=30`, the fast passes coincide with the hourly ones
+at :00 and :30, and the estimate falls to about 50 CU-hours. The cost is an
+approved drop hiding up to half an hour later.
+
+Egress and the host's outbound transfer are limits of their own (#614):
+
+- **Neon allows 5 GB a month of egress.** The overview's two latency reads are
+  folded in postgres. Before that, they shipped every reading of every
+  collection over their window, nearly 5 MB a load on a cluster of a hundred
+  MongoDB collections.
+- **Render's Hobby workspace allows 5 GB a month of outbound bandwidth.** Without
+  a payment method on file, Render suspends the free services for the rest of
+  the month when it runs out. The dashboard compresses what it sends. The CDN in
+  front compresses for the browser, but Render bills the bytes it sends to the
+  CDN, and those used to go out raw.
+
+After every deploy, the first collect of a large SQL Server can time out. Each
+Query Store plan's tables are read off its XML once and remembered in the
+process (#478), and a restarted process starts from empty. What a timed-out
+collect did read is kept, so the next one or two finish.
+
 Free-tier storage is the next limit after compute: Neon's is 0.5 GB, and the
 sweep keeps each org's own plan window, 90 days on FREE and 183 on PRO. See
 [Plans and policy → History is kept for the plan's window, and no longer](Plans-and-policy#history-is-kept-for-the-plans-window-and-no-longer)
