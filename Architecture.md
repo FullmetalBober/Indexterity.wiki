@@ -2327,6 +2327,7 @@ pasted connection string is detected from its scheme
 | Workload shapes | `$queryStats` / profiler | Query Store plan XML — structured predicates, sorts, embedded missing-index suggestions (§9.3), parsed once per plan and kept with its attribution since #588, so a warm suggest ships only plans it has not read | `pg_stat_statements` normalized SQL, **parsed**. Refuses joins, subqueries, CTEs, `OR` and expression predicates rather than guessing: a wrong shape becomes an index somebody pays for |
 | Hinted indexes | `hint()` in `$queryStats` | `WITH (INDEX(…))` in statement texts + forced Query Store plans, read once per database (#454) | none. Core has no hint syntax, and `pg_hint_plan`'s lives in a comment `pg_stat_statements` normalizes away |
 | Reversible hide | `collMod hidden: true` | `ALTER INDEX … DISABLE` (undo = `REBUILD`; §9.3) | **none available.** `hypopg_hide_index` hides only from non-executing `EXPLAIN` (measured); clearing `pg_index.indisvalid` works but needs superuser and cannot be delegated. `hideIndexes: false` |
+| Proposed index names | by the keys, unique per collection: `customer_id_1_created_at_-1` | by the keys, unique per table — the same | **unique per schema**, so the table is in the name: `orders_customer_id_created_at_desc_idx`, postgres's own style with a descending key written out, cut to 63 bytes with a hash of the whole where longer (#617, D189). Keyed alone, two tables wanting the same index wanted one name, and the second could never be built |
 | Online create | `createIndex` | `WITH (ONLINE = ON)` where the edition has it | `CREATE INDEX CONCURRENTLY` — and its failure leaves an **invalid index** the planner ignores while writes still maintain it, which nothing cleans up but the executor |
 | Scoped user | `createRole` + `createUser` | `CREATE LOGIN/USER` + `VIEW SERVER STATE` + `VIEW DATABASE STATE` + `ALTER` per schema (§9.3) | `CREATE ROLE` + `pg_monitor` + CONNECT + USAGE — **analysis only.** There is no index DDL grant to add: only a table's owner may alter its indexes (`GRANT ALL` and pg 17's `MAINTAIN` both refuse), and an owner can read the table |
 | Server health | `serverStatus` counters | `sys.dm_os_performance_counters` + `sys.dm_os_waiting_tasks`, on different thresholds (§9.3) | `pg_stat_user_tables` scans, `temp_files` for `scanAndOrder` (understates, never overstates), `pg_stat_activity` lock waits, and `shared_buffers` for `residentMb` — which is **not** resident memory |
@@ -2426,6 +2427,9 @@ check a flag instead of assuming MongoDB semantics deep in the pipeline:
     `IF NOT EXISTS`. On a name another table's index held, the build did
     nothing, reported success, and a rollback would have dropped the other
     index. The executor now refuses a name the schema already holds.
+    Since #617 a proposal is named per engine (`EngineAdapter.indexName`), and
+    a PostgreSQL one carries its table, so two tables wanting the same keys no
+    longer want the same name.
 
 ### 9.4 The PostgreSQL adapter
 
