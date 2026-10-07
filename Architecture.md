@@ -2127,6 +2127,21 @@ takes an optional **decline sink** that names `not-recurring`, `ad-hoc-client`,
 `index-exists` or `no-candidate` as each check fires. Both additions are
 additive and optional, so no existing caller or test changed.
 
+`index-exists` is any existing index that serves the want, not only one on
+exactly its fields in its order (#612, D187). Block for block, the index must
+carry:
+- the want's equality fields first, in any order;
+- then its sort keys in sequence, each in its direction or all reversed (a
+  backward walk);
+- then its range fields as a set, with any trailing keys after them.
+
+It must also cover the same documents. The order-sensitive test let a shape
+that bound two equality fields the other way round propose the index built for
+it two hours earlier. Query Store keeps reporting a scan for as long as it
+remembers it, so for days after a build, the shape it was built for still reads
+as one. Consolidation reorders the equality block, so the final keys are
+checked once more.
+
 `jobs/suggest.ts` then seeds a `ShapeLedger` with every scanning shape as it
 enters a collection and lets each producer overwrite with the gate that actually
 fired. `proposed` is sticky, and that exception is load-bearing: three producers
@@ -2390,6 +2405,23 @@ check a flag instead of assuming MongoDB semantics deep in the pipeline:
   Translating the map into a `WHERE` is a feature with its own questions — the
   predicate's types must match the column's for the optimizer to use a
   filtered index, and a parameterised plan never picks one — and is not done.
+- **A build the table already has is not built (#612, D187).** Before each
+  build, `jobs/create.ts` reads the table's live index list. A taken name, or an
+  index that already serves every query the build would (`isCoveredBy`:
+  classify's own `isRedundantPrefix`, or the same keys on options and columns it
+  covers), closes the row `REJECTED`, with `not built: …` in its rationale and
+  its history, and the pass goes on to the next build. The engines each made
+  the collision worse in their own way:
+  - **SQL Server** failed with Msg 1913, which the pass did not handle per row.
+    On the hosted deployment that stopped every approved build on the cluster
+    for days. Msg 1913 is now a refusal of the row, since a statistics object
+    can hold the name and no index list shows it.
+  - **MongoDB** took an identical index as a silent success, and the row was
+    recorded as a build Indexterity had made.
+  - **PostgreSQL** index names are unique per schema, and both build routes say
+    `IF NOT EXISTS`. On a name another table's index held, the build did
+    nothing, reported success, and a rollback would have dropped the other
+    index. The executor now refuses a name the schema already holds.
 
 ### 9.4 The PostgreSQL adapter
 
