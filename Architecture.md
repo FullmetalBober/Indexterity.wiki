@@ -1083,14 +1083,17 @@ specific errors (`writeConflicts`, `temporarilyUnavailableErrors`) server-wide.
 
 Four verdicts, for the same reason the latency side has more than two:
 
-- **`INTRODUCED`** — nothing was failing before the hide and something is now. The
-  only one that acts: un-hide, reject, cool down, and tell the owner in as many
-  words that a latency check could not have caught it.
-- **`INCONCLUSIVE`** — failures exist but cannot be attributed, either because they
-  were already happening or because there is no before to compare against. Reported
-  and never acted on: a collection with its own pre-existing errors must not be able
-  to veto every drop on it forever.
-- **`CLEAN`** — nothing *seen* since the hide. Never "nothing happened":
+- **`INTRODUCED`** — the hide is implicated: a query naming the index in a hint
+  failed, or failures a missing index can cause appeared after a clean day (see
+  *Only a failure a hidden index can cause counts*, below). The only one that acts:
+  un-hide, reject, cool down, and tell the owner in as many words that a latency
+  check could not have caught it.
+- **`INCONCLUSIVE`** — failures exist but cannot be attributed: they were already
+  happening, there is no before to compare against, there are fewer than three, or
+  the clean before reaches back less than a day. Reported and never acted on: a
+  collection with its own pre-existing errors must not be able to veto every drop
+  on it forever.
+- **`CLEAN`** — nothing the hide could have caused *seen* since it. Never "nothing happened":
   `system.profile` is capped, so the source reports its own reach and absence is
   only a claim within it. The reach is the whole ring's oldest entry, since one ring
   per database holds every collection's operations. And a clean window carries what
@@ -1125,8 +1128,13 @@ What the audit trail says, so a skipped check never reads like an error:
 |---|---|
 | hide, no source | `failed operations not watched: the profiler is off on app` |
 | hide, partial source | `failed operations only partly watched: the profiler on app keeps only operations slower than 100 ms, and a failed one is fast` |
+| hide, baseline short of a day | `… — only 54 minutes of history before the hide can be read, short of the day it takes to pin a failure on it, so only a failed hint at the index can roll it back` |
 | drop, no source | `failed-operations check skipped: <reason>` |
 | drop, partial source, none seen | `no failed operations seen since the hide, but <blind spot>` |
+| drop aborted, a hint | `3 queries naming the index in a hint failed since the hide, which a hidden index refuses` |
+| drop aborted, suspect | `3 failed operations since the hide (3 MaxTimeMSExpired), and none in the 26 hours of history readable before it` |
+| drop, short baseline | `3 failed operations since the hide (3 MaxTimeMSExpired), but only 54 minutes of history before it could be read, short of the day it takes to pin them on the hide — not attributed` |
+| any, failures that do not count | `…; not counted because a hidden index cannot cause them: 2 DuplicateKey, 1 DocumentValidationFailure` |
 
 #### Indexterity keeps the profiler on for the window (D183, #596)
 
@@ -1156,7 +1164,9 @@ needs a clean *before*, and a nightly job that fails on its own must not read as
 the hide's doing. It costs nothing in practice — hides happen only inside the
 daily change window — and nothing at all where the database's own profiler
 already records everything. Hints are checked hourly while they are recorded,
-because the hint clause logs every such query too.
+because the hint clause logs every such query too. The wait is not the whole of
+it: what can be read of that day is what the ring still holds, so the verdict
+checks the reach itself (#625, below).
 
 **Per node.** A replica set's members are armed, read and given back one by one:
 a filter set through the set's connection reached the primary alone, and a
@@ -1177,6 +1187,62 @@ always says level 0 (probed with the shard at level 2), so there the line says t
 settings cannot be read rather than that the profiler is off. SQL Server — Query Store is off, its
 settings are unreadable, or it holds no plan that reads the table; PostgreSQL — no
 source exists, and nothing is hidden there anyway.
+
+#### Only a failure a hidden index can cause counts (#625)
+
+Production parked `msb-app.exercise · cycle.id_1` — a redundant prefix of three
+visible compound indexes, so every plan it offered was still on offer — on
+`3 failed operations since the hide, and none in the 54 minutes of history readable
+before it`. Two faults made that line. Every failure on the collection counted: a
+duplicate key, a document its validator refused, a client hanging up. And the day
+the hide waited for was not the day the verdict read: the wait counts from the
+watch's start, but `system.profile` is a capped ring, 1 MB per database by default,
+and that database turned it over in 54 minutes.
+
+Measured on mongod 6.0.28, 7.0.39, 8.2.9 and 9.0.2, with the index hidden:
+
+| failure | code | what it means here |
+|---|---|---|
+| a hint at the hidden index — find, aggregate, count, findAndModify, update, delete; by name or by keys | 2 `BadValue` | **the hide's doing**, when the hint names *this* index |
+| a hint at an index that never existed | 2 `BadValue`, same message | the application's |
+| `maxTimeMS` run out | 50 | suspect |
+| a blocking sort over its limit, `allowDiskUse: false` | 292 | suspect |
+| `$text`/`$near` without their index; `$geoNear` up to 8.2 | 291 | suspect |
+| `$geoNear` without its index on 9.0 | 27 `IndexNotFound` | suspect |
+| a duplicate key or a failed validation on an update | 11000, 121 | the application's (on an insert, not recorded at all) |
+| a client hanging up mid-query | 237 or 279, by where it had got to | the application's: a deploy does it by the dozen, and a query slow enough to make a client give up reaches the latency gate as a slow one |
+
+So the collector sorts what the ring holds, with one `$group` on
+`{errCode, errName, command.hint}` on the server, into three classes, and the verdict
+judges each on its own terms:
+
+- **hinted** — `BadValue` whose hint names the index, as a name, as `{$hint: name}` or
+  as its key pattern field for field and in order. **One is enough, with no baseline**:
+  a hidden index refuses every hint at it and a visible one serves them.
+- **suspect** — 50, 292, 291, 27. Three, against a clean baseline that reaches back a
+  full day before the hide; shorter, and the verdict is `INCONCLUSIVE` with the length
+  in the line.
+- **unrelated** — everything else. Counts against nothing, and is listed in the line,
+  so a reader who sees failures on the collection is told why they did not count.
+
+**The reach under our own watch is the watch's start until the ring has turned over.**
+It used to be the later of the start and the ring's oldest entry, but on a quiet
+database the first operation worth keeping may come hours in, and a ring that had lost
+nothing read as a short one. Whether it has turned over is read from its fill —
+`dataSize` (`find` on the ring is enough) against the cap in its `listCollections`
+options; `$collStats` is refused to the engine role. A ring that has turned over stays
+within one entry of its cap (1,048,430 and 1,046,791 of 1,048,576 bytes, probed on 6.0
+and 9.0); within a tenth of the cap counts as turned over, the side that understates.
+
+SQL Server's Query Store keeps no error number and nothing of what a failed execution
+hinted, so all its failures are suspect, and it needs the same day — which its
+retention usually covers.
+
+**Not done:** a real day of baseline on a database whose ring turns over in an hour,
+which would mean sampling the ring every pass and keeping tallies in postgres. A hint
+is the one break a hide of a redundant or unused index causes outright, and that needs
+no baseline. A database owner can buy the day instead, with a bigger ring
+([Connecting a cluster](Connecting-a-cluster)).
 
 Errors are checked **before** latency, and before the observation window is required
 to be complete. A slowdown can wait for the window to fill; an outage cannot.

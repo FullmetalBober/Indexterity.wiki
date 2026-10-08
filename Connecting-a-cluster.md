@@ -99,6 +99,34 @@ profiler already runs at level 2 needs neither. Without the action, every hide
 says `failed operations not watched: …` and why, and the drop says the check was
 skipped.
 
+Only failures a hidden index can cause count against a drop: a query that names
+the index in `hint()`, a query run past its `maxTimeMS`, a sort over its memory
+limit. Your application's own errors (a duplicate key, a document your validator
+refuses, a client that hangs up) are listed in the audit line as not counted.
+
+**The day only reaches as far back as `system.profile` still holds.** It is a
+capped collection, 1 MB per database unless you made it bigger, and a busy
+database turns that over in under an hour. The HIDE line then says so:
+`only 54 minutes of history before the hide can be read … so only a failed hint at
+the index can roll it back`. A hinted query still protects the index, but a query
+pushed past its `maxTimeMS` cannot be told from one that was already timing out.
+To give the check its day, make the ring bigger. Do it while no drop is in flight
+on that database: Indexterity reads a profiler turned off under its own watch as
+yours, and leaves it off.
+
+```javascript
+use app                                  // each database you want watched
+db.getProfilingStatus()                  // note the level and filter to put back
+db.setProfilingLevel(0)
+db.system.profile.drop()
+db.createCollection("system.profile", { capped: true, size: 64 * 1024 * 1024 })
+// then set the level back as it was, if it was not 0
+```
+
+Size it from the HIDE line. 54 minutes in 1 MB is about 27 MB a day, so 64 MB is
+two days with room to spare. Only operations the profiler keeps go in it, and the
+disk it takes is the whole cost.
+
 ### What `serverStatus` exposes
 
 `serverStatus` is optional and sits outside the index-only story, so it is worth
