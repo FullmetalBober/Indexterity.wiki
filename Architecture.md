@@ -2424,7 +2424,14 @@ two it is now measurable rather than arguable: see the phase report above.
 
 All five are optional port members, SQL Server's alone: `collectSnapshots` and
 the probe use them where they exist and the per-collection reads where they do
-not. The probe reads latency through a bounded form,
+not. Finalize too, since #629. It had kept the per-table reads, and on
+production that was 43 whole-store scans of plan XML through the tunnel every
+hour: one per build under the write watch, one per hidden drop. That made a
+70-minute pass, and on 10-08 a request the tunnel reset. Now the write watch
+reads a collection's live totals only for the cumulative check, through
+`latencyByCollection`, once per database. SQL Server's failed-operations read
+attributes the table's plans from the same cache and sums their `Exception`
+executions from one numeric read. The probe reads latency through a bounded form,
 `latencyByCollectionWithin(database, 250)` (#588, D146): it answers when at most
 250 plans are unseen and otherwise gives the database up to the collect — keeping
 what it shipped — because a cold store is the collect's to warm and the probe is
