@@ -354,10 +354,34 @@ it is **per-member**. Consequences the engine must handle:
   A reset **ends one counter epoch and opens the next** rather than voiding the
   history. `trustedWatchMs` sums the epoch spans and the warm-up is judged against
   that sum — the same number as the plain first-to-last span on a cluster that
-  never restarted. The blind window between epochs, from our last reading to the
-  restart instant, needs no rule of its own: it is a sub-interval of the gap to the
-  next run, so anything long enough to matter trips the `gap-between-runs` check
-  first. An epoch also begins at the *later* of when we started reading it and when
+  never restarted. The blind window between epochs runs from our last reading to the
+  restart instant, and since #631 it is the thing `gap-between-runs` checks. Before,
+  that check measured the whole hole between two runs.
+  - **A hole the counters ran through hides nothing.** They are cumulative, so any
+    use inside it shows at the first reading after it.
+  - **A counter that started inside the hole leaves it blind** from our last reading
+    to that start.
+  - **A reset with no later start to date it, or no start at all,** leaves the whole
+    hole blind.
+
+  The hole is dated by **when the counters started**, not by the stored restart
+  flag. On production's MongoDB cluster the flag missed every restart across the
+  22-day outage: its members restart several times a day and do not all answer
+  every collect, so a member is not always there to match. The counters' start
+  still moved, from 09-09 to 10-01.
+
+  A blind window longer than `maxGapHours` refuses for **30 days after it ends**
+  (`BLIND_RECOVERY_DAYS`). That is long enough for a monthly cadence to come round
+  in the history after it, and the whole window is still read for its cadence.
+
+  Before #631 a blind window refused for as long as it stayed in the plan's window:
+  90, 183 or 365 days by plan. For PRO that meant production's outage refused 188
+  of 251 MongoDB indexes until March 2027. It also refused SQL Server's, whose
+  counter had run through the outage untouched.
+
+  The classify pass ships only windows longer than the cutoff, so a cluster that
+  restarts several times a day is not sent its restarts to say nothing. An epoch
+  also begins at the *later* of when we started reading it and when
   its counters started, which is the old `counters-younger-than-span` rule kept as
   a clamp — a boundary is only visible between two snapshots, so a cluster whose
   first collect landed after a restart would otherwise look unbroken.
