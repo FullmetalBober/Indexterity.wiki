@@ -1128,6 +1128,9 @@ What the audit trail says, so a skipped check never reads like an error:
 |---|---|
 | hide, no source | `failed operations not watched: the profiler is off on app` |
 | hide, partial source | `failed operations only partly watched: the profiler on app keeps only operations slower than 100 ms, and a failed one is fast` |
+| waiting for the day | `waiting: recording failed operations on app.orders until 2026-10-10 02:58 UTC before hiding, …` |
+| the watch started over | `waiting again: the record of failed operations on app.orders started over at 2026-10-09 13:21 UTC, as it does when a server restarts …` |
+| a hide that threw | `hide failed, retried next pass: <error>` |
 | hide, baseline short of a day | `… — only 54 minutes of history before the hide can be read, short of the day it takes to pin a failure on it, so only a failed hint at the index can roll it back` |
 | drop, no source | `failed-operations check skipped: <reason>` |
 | drop, partial source, none seen | `no failed operations seen since the hide, but <blind spot>` |
@@ -1167,6 +1170,28 @@ already records everything. Hints are checked hourly while they are recorded,
 because the hint clause logs every such query too. The wait is not the whole of
 it: what can be read of that day is what the ring still holds, so the verdict
 checks the reach itself (#625, below).
+
+**A restart starts the day over, and the trail says so** (#630). A restart clears the
+profiler's level and filter, and the next pass arms it again from then. The drop's
+trail gets `waiting again: the record of failed operations on … started over at …`.
+The waiting line is written by whichever pass keeps the watch, finalize hourly or
+apply in the window, whenever the trail does not already name the instant the drop
+waits for. It used to be written only when apply itself began the watch, and
+production's drops waited for days with empty trails. Our own snapshots show the
+restarts: per-member `$indexStats.accesses.since` moves when a member restarts.
+
+**One drop that cannot be hidden does not stop the others** (#630). Each drop runs
+on its own:
+- if its pre-flight, hide or baseline throws, an index that pass hid but had not
+  yet recorded is put back;
+- the trail says `hide failed, retried next pass: <error>`, once per distinct
+  error;
+- the rest of the drops go ahead;
+- the pass still fails at the end, so the cluster shows as blocked.
+
+Before this, an exception ended the pass. The next in-window pass met the same drop
+first, and the block it left was cleared by the next out-of-window apply, which
+returns `ok` without doing anything.
 
 **Per node.** A replica set's members are armed, read and given back one by one:
 a filter set through the set's connection reached the primary alone, and a
