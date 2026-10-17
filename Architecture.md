@@ -1991,27 +1991,45 @@ dashboard used to show it (#160).
 
 `getIndexSizeSeries` (`GET /clusters/{id}/index-size-series`) is that number:
 total index bytes per day over the same window the latency series uses
-(`LATENCY_SERIES_WINDOW_DAYS`). No collector change was needed — §11.2 already
-stores the history; `getCollections` reads the newest run per index and throws
-the rest away.
+(`LATENCY_SERIES_WINDOW_DAYS`). Every collect writes the day's total to
+`cluster_footprint_days` (#640, D190): one row per cluster per day, rewritten by
+each collect, so the day's last collect is what stays. It is pruned with the time
+series, on the plan's window (§11.2).
 
-Four decisions, all of them about being honest with holes:
+The decisions, most of them about being honest with holes:
 
-- **Bucketed in SQL, one point per day.** The rows behind it are run-length
-  encoded, so their count is a function of how much the cluster *changes* — a
-  busy 200-index cluster writes roughly four runs per index per day, which is
-  24,000 rows for a 30-day window and a chart that draws 31 points. Same
-  discipline as §14's bounded reads, applied before the payload exists.
-- **A day is joined by OVERLAP, not by an instant.** "The run covering midnight"
-  looks equivalent and drops exactly the indexes whose counters move: a busy
-  index's run ends at one collect and the next begins at the following one, so
-  midnight falls in the hole between them. A day counts each index once, at the
-  newest run that overlapped it. At most one run can be picked per index per
-  ordering step, which the exclusion constraint on `span` (§11.2) guarantees.
-- **A day nothing overlapped is null, never zero.** Zero is a claim about the
+- **A day is what its last collect measured, not what the runs say.** The first
+  version (#160) derived every day from `index_snapshots` and read each run's
+  `size_bytes` for every day the run overlapped. A run carries its size live: an
+  extend replaces it with the newest reading. So a run spanning a month drew
+  today's size into every day of it, and an idle index growing on a write-heavy
+  collection, the index this product most wants to drop, drew a flat line. Size
+  cannot join the run's identity, because it moves on every insert, and a run
+  keyed on it would fold nothing. So the collect keeps its own number per day.
+  The day is truncated in SQL, in the database's own zone, which is the zone the
+  chart's buckets are cut in.
+- **A day from before the table is still derived, and nothing is backfilled.**
+  The daily sizes were never stored, so there is nothing to backfill from, and
+  those days keep the flat line. The derivation keeps its two rules:
+  - **Bucketed in SQL, one point per day.** The rows behind it are run-length
+    encoded, so their count is a function of how much the cluster *changes* — a
+    busy 200-index cluster writes roughly four runs per index per day, which is
+    24,000 rows for a 30-day window and a chart that draws 31 points. Same
+    discipline as §14's bounded reads, applied before the payload exists.
+  - **A day is joined by OVERLAP, not by an instant.** "The run covering
+    midnight" looks equivalent and drops exactly the indexes whose counters
+    move: a busy index's run ends at one collect and the next begins at the
+    following one, so midnight falls in the hole between them. A day counts each
+    index once, at the newest run that overlapped it. At most one run can be
+    picked per index per ordering step, which the exclusion constraint on `span`
+    (§11.2) guarantees.
+- **A day nothing measured is null, never zero.** Zero is a claim about the
   cluster ("it had no indexes"); null is a claim about us ("nobody looked"). The
   chart breaks its line at nulls, so a week of outage renders as a gap rather
-  than a flat line asserting the footprint held steady through it.
+  than a flat line asserting the footprint held steady through it. A collect
+  that saw no index at all writes no row, just as it writes no snapshot, because
+  an empty listing says more about what the credentials could see than about
+  the cluster.
 - **The summary reads the DRAWABLE ends.** `firstBytes`/`latestBytes` are the
   first and last *non-null* points, not `points[0]` and `points.at(-1)`. Reading
   a null end as zero would report a cluster whose collection stopped on Tuesday
@@ -2022,7 +2040,9 @@ Four decisions, all of them about being honest with holes:
 
 `indexCount` rides along on each point: a footprint that fell because 40 indexes
 became 30 is a different event from one that fell because 40 indexes got
-smaller, and the sum alone cannot tell them apart.
+smaller, and the sum alone cannot tell them apart. A recorded day's count is what
+its last collect saw. A derived day's is every index with a run overlapping it.
+A day's total and count always come from the same source.
 
 ### 8.2 The indexes ROI cannot name — the cluster's own inventory
 
@@ -3656,6 +3676,9 @@ read it.
 - **index_snapshots** — time series, and only the measurement: `index_id`, size,
   per-member ops, `hinted`, and the run bounds `capturedAt` / `lastSeenAt` /
   `observations`. See §11.2.
+- **cluster_footprint_days** — the cluster's total index bytes and index count
+  per day, as the day's last collect measured them (#640). One row per cluster
+  per day, upserted by every collect; the footprint chart reads it (§8.1).
 - **workload_shapes** — one row per scanning query shape the create side has
   seen, with the gate that declined to act on it (§8.3). Not a series and not
   run-length encoded: the counters of a shape worth reporting move on every pass,
@@ -3700,7 +3723,8 @@ counter fingerprint matches the newest row extends its end; anything else insert
 `size_bytes` is deliberately *not* part of the fingerprint — an unused index on a
 write-heavy collection grows on every insert, so keying runs on size would collapse
 nothing in exactly the case worth collapsing — so it rides along at its newest
-value, which is all any reader wants. `hinted` is sticky (OR-ed on extend), because
+value. That is all any reader wants but the footprint chart, which keeps its own
+total per day in `cluster_footprint_days` (§8.1). `hinted` is sticky (OR-ed on extend), because
 one sighting of a `hint()` anywhere in the retained history is what protects the
 index and the next quiet collect must not erase it.
 
@@ -3779,6 +3803,7 @@ group's cutoff:
 - the two time series;
 - the dimension rows those deletions strand;
 - scanning shapes;
+- the footprint's days;
 - settled recommendations.
 
 Visibility is the same window, applied at every read through
