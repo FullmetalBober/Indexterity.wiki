@@ -654,6 +654,18 @@ handler itself: one that is not due stands down and records nothing. Its tier is
 decided by the analysis alone, the part its budget covers, so a long instant
 build behind it shows as an `instantBuild` phase and does not pace the analysis.
 
+**A paced timeout mails only once pacing has run out** (#637). Below the top tier,
+a timed-out collect or suggest is already answered: the timing it records steps it
+up, so the next run gets twice the budget at half the cadence. Its block says so
+(`… — paced: the next run gets 10 minutes, every 2 hours`), and no mail goes out.
+It used to mail at the first timeout, about a problem pacing was already solving.
+
+At the top tier, four budgets every four hours, the pass does not fit even at its
+slowest pace. That is the case an owner has to act on, and the mail says so:
+`<task> does not fit even at its slowest pace`. A cluster that genuinely cannot
+finish therefore mails after about six hours of trying rather than at once. Unpaced
+budgeted passes (`probe`, `classify`) mail as before.
+
 **Storage does not stop scaling with the cadence — only half of it does.** An
 earlier version of this page claimed otherwise, and measurement on real data says
 no:
