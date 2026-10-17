@@ -1822,6 +1822,21 @@ wrong, because the counters it compares are **cumulative since mongod started**.
   calls out a pass that landed above 75% of its budget — the next slower hour is
   the one it does not fit in.
 
+  **And a week of the hourly passes, since #639.** "Nobody has asked" stopped
+  being true when production's SQL Server finalize ran 26 minutes and failed one
+  day, and 69 minutes two days later (#629). Each was visible only to whoever
+  opened the panel in that hour.
+  - **What is kept:** every run of `collect`, `suggest`, `classify` and `finalize`
+    goes into `cluster_pass_runs` as start, duration and outcome, without phases.
+    Rows are pruned at 14 days by the daily sweep, at a few rows a cluster an hour.
+    Probe and apply run every five minutes and finish in seconds, so they keep
+    their last run only.
+  - **The chart:** under the panel, the longest run of each pass in each hour of
+    the last 7 days, read from its own route (`getPassHistory`). The probe's
+    five-minute refetch of `getPasses` therefore does not resend a week.
+  - **Gaps:** a stretch with no run for longer than the slowest pace (four hours,
+    plus an hour) breaks the line rather than drawing a level nobody measured.
+
 ### 7.5 "Instant apply" for critical indexes — scoped
 
 Restricted to **creation only** — never an instant drop. "Critical" is defined
