@@ -1165,7 +1165,8 @@ What the audit trail says, so a skipped check never reads like an error:
 | hide, no source | `failed operations not watched: the profiler is off on app` |
 | hide, partial source | `failed operations only partly watched: the profiler on app keeps only operations slower than 100 ms, and a failed one is fast` |
 | waiting for the day | `waiting: recording failed operations on app.orders until 2026-10-10 02:58 UTC before hiding, …` |
-| the watch started over | `waiting again: the record of failed operations on app.orders started over at 2026-10-09 13:21 UTC, as it does when a server restarts …` |
+| the watch started over (a node unseen for more than two hours) | `waiting again: the record of failed operations on app.orders started over at 2026-10-09 13:21 UTC, as it does when a server restarts …` |
+| hide or drop, a restart the watch was put back across | `… a restart cleared the profiler on app between 2026-10-09 12:01 UTC and 2026-10-09 13:01 UTC, so failures from the restart until 2026-10-09 13:01 UTC were not recorded` |
 | a hide that threw | `hide failed, retried next pass: <error>` |
 | hide, baseline short of a day | `… — only 54 minutes of history before the hide can be read, short of the day it takes to pin a failure on it, so only a failed hint at the index can roll it back` |
 | drop, no source | `failed-operations check skipped: <reason>` |
@@ -1196,7 +1197,8 @@ filter, a restart clears it — so a profiler somebody turned off stays off. Ano
 registration's marker is left alone, `slowms` 0 is declined (copying it would
 profile everything), and a level-2 profiler is complete already and untouched.
 `failure_watches` lists the databases to give back once nothing needs them;
-finalize does that hourly.
+finalize does that hourly. It also remembers what a restart takes off a node
+(#641, below), and how far back each database's rings reach (#642).
 
 **The hide waits a day** for a baseline (`FAILURE_BASELINE_MS`): `INTRODUCED`
 needs a clean *before*, and a nightly job that fails on its own must not read as
@@ -1207,14 +1209,52 @@ because the hint clause logs every such query too. The wait is not the whole of
 it: what can be read of that day is what the ring still holds, so the verdict
 checks the reach itself (#625, below).
 
-**A restart starts the day over, and the trail says so** (#630). A restart clears the
-profiler's level and filter, and the next pass arms it again from then. The drop's
-trail gets `waiting again: the record of failed operations on … started over at …`.
-The waiting line is written by whichever pass keeps the watch, finalize hourly or
-apply in the window, whenever the trail does not already name the instant the drop
-waits for. It used to be written only when apply itself began the watch, and
-production's drops waited for days with empty trails. Our own snapshots show the
-restarts: per-member `$indexStats.accesses.since` moves when a member restarts.
+**The trail says why a drop waits** (#630). The waiting line is written by
+whichever pass keeps the watch, finalize hourly or apply in the window, whenever the
+trail does not already name the instant the drop waits for. It used to be written
+only when apply itself began the watch, and production's drops waited for days with
+empty trails.
+
+**A restart is put back across, not started over** (#641). A restart clears a
+node's profiler level and filter, marker and all, and nothing else:
+`system.profile` keeps what it recorded. Production's members restart almost
+daily, and when each restart re-armed the watch from then, every waiting drop lost
+a day per restart: 24 `waiting again` lines in two days, and eight approved drops
+hid only after the first day with no restart. Our own snapshots date the restarts:
+per-member `$indexStats.accesses.since` moves when a member restarts. Now:
+
+- `failure_watches` remembers each watch: every namespace's start, when each node
+  was last seen watching, and the stretches nodes missed.
+- A node seen watching within the last two hours (`WATCH_RESUME_MS`: the hourly
+  pass, and one more it may miss) whose marker is gone is put back with the starts
+  as they were. The drop's day holds, and the trail has nothing new to say.
+- The stretch from its last sighting to the re-arm is written into that node's own
+  marker, in the same command that re-arms it, so a pass that fails afterwards
+  cannot lose it. Every reading that spans it names it, in the HIDE line before the
+  hide and in the DROP line after it.
+- The verdict does not change for it. A stretch missing from the baseline can only
+  make a failure after the hide look new, which rolls back. A stretch missing after
+  the hide is the blind spot a start-over always left.
+- A node unseen for longer starts the day over, and the trail says `waiting again: …
+  started over at …`.
+
+Sightings are per node, not per database: a member that cannot be dialled is left
+out of a pass, and a database-level sighting would vouch for a node nobody read.
+
+**The dashboard says why an approved drop waits** (#642). The recommendations list
+carries, beside the rows (as `usage` is, because a mutation returns a row and reads
+no watch):
+
+- `waits`: each approved drop's `hideableAt`, its watch's start plus the day, from a
+  watch the last pass found in place on every node. The table says
+  `hides after <time>`, or `waiting on the change window` once that has passed or
+  where there is nothing to wait out.
+- `watched`: each watched database's ring reach, read by the same hourly pass. When
+  a ring holds less than a day, the overview says so above the recommendations and
+  links to the recipe for a bigger one in [Connecting a
+  cluster](Connecting-a-cluster#giving-the-failure-check-its-day). On production,
+  `msb-app`'s 1 MB ring held about 47 minutes, and that used to be said only inside
+  each HIDE line, after the hide.
 
 **One drop that cannot be hidden does not stop the others** (#630). Each drop runs
 on its own:

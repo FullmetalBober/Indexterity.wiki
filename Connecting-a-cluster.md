@@ -104,9 +104,13 @@ the index in `hint()`, a query run past its `maxTimeMS`, a sort over its memory
 limit. Your application's own errors (a duplicate key, a document your validator
 refuses, a client that hangs up) are listed in the audit line as not counted.
 
+### Giving the failure check its day
+
 **The day only reaches as far back as `system.profile` still holds.** It is a
 capped collection, 1 MB per database unless you made it bigger, and a busy
-database turns that over in under an hour. The HIDE line then says so:
+database turns that over in under an hour. The cluster's overview says so above
+the recommendations, once a watched database's ring holds less than a day, and
+the HIDE line says it again:
 `only 54 minutes of history before the hide can be read … so only a failed hint at
 the index can roll it back`. A hinted query still protects the index, but a query
 pushed past its `maxTimeMS` cannot be told from one that was already timing out.
