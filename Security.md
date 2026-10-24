@@ -37,12 +37,31 @@ advisory has been fixed *also* fails — a note claiming a risk is being carried
 when it is not gets read as still true, so removing it is enforced rather than
 hoped for.
 
-**Carried today: none**, and that is the intended resting state rather than a
-sign nobody has filled the list in. It held exactly one entry —
+**Carried today: one.**
+[`GHSA-xcx6-jx8p-x3h5`](https://github.com/advisories/GHSA-xcx6-jx8p-x3h5) in
+`@azure/msal-node` (high, published 2026-10-23): MSAL's authorization code flow
+can disclose parameters to an attacker-controlled endpoint.
+
+- **Why it ships:** `mssql` → `tedious` → `@azure/identity` loads MSAL whenever
+  the api starts.
+- **Why it is not reached:** `mssqlConfig` (`apps/api/src/mssql/client.ts`) sets a
+  user and a password and never `authentication`. So tedious authenticates to SQL
+  Server itself and builds no `@azure/identity` credential. None of the four
+  credentials tedious can build (username and password, managed identity,
+  default, client secret) uses the authorization code flow either.
+- **What retires it:** MSAL 7.1 is the fix, and no stable `@azure/identity` is on
+  it yet; 4.14.0 and 4.15.0-beta.1 both ask for `^6`. Once a release that tedious
+  admits moves to 7.1, a lockfile bump removes the advisory, and the gate fails on
+  the stale entry until it is deleted.
+- **Not taken:** an npm override onto MSAL 7. It would put `@azure/identity` on a
+  major it does not declare, to fix a flow nothing here calls.
+
+Empty is the intended resting state, not a sign nobody has filled the list in.
+It held one entry before this one:
 [`GHSA-c96f-x56v-gq3h`](https://github.com/advisories/GHSA-c96f-x56v-gq3h) in
 `find-my-way`, a denial of service needing HTTP/2 CONTINUATION frames that the
-api's `FastifyAdapter` cannot receive because it never sets `http2` — until
-`@nestjs/platform-fastify@11.1.29` shipped `find-my-way` 9.7.0. That was the
+api's `FastifyAdapter` cannot receive because it never sets `http2`. It stayed
+until `@nestjs/platform-fastify@11.1.29` shipped `find-my-way` 9.7.0. That was the
 written `until`, and the gate failed on the stale entry rather than carrying a
 note about a risk that no longer existed.
 
