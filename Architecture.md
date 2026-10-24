@@ -165,6 +165,23 @@ lifetime**: it closes, the device goes, and the next dial reconnects. TCP
 keepalive is load-bearing rather than hygiene — an api killed without a FIN used
 to close stdin and end the peering in the same instant.
 
+**A signal drains the service; it does not stop it** (#649, D113). Every
+deployment signals the api and the tunnel service together: the all-in-one
+supervisor forwards `SIGTERM` to every child, and Kubernetes signals every
+container of a terminating pod. The api finishes its in-flight passes and closes
+its peerings last. So the service, on `SIGTERM`:
+
+- closes its control listener, and takes no new peering;
+- keeps the open peerings and the SOCKS5 listener serving until the api closes
+  them, then exits 0;
+- gives up after five minutes, longer than any default grace period, and ends
+  at once on a second signal.
+
+It used to exit at once. Deploying 0.31.0 caught a pass mid-flight: the old
+instance's collect of a tunnelled SQL Server dialled a SOCKS5 port that had gone,
+failed with `ECONNREFUSED`, and mailed the owner that the cluster was unreachable.
+The new instance's probe went through the same tunnel nine minutes later.
+
 A deployment with no tunnel service configured is a **supported state**: the api
 reports the feature as unavailable and the dashboard says so, rather than offering
 a form whose every submission fails at the last step.
@@ -5199,9 +5216,11 @@ alive or it is not:
   supervisor hands the web server `WEB_METRICS_PORT` and `WEB_SENTRY_DSN` under
   the names it already reads. Neither is declared by any schema, which is why
   `homes.test.ts` names them explicitly (§15.1).
-- **It forwards `SIGTERM` to both.** `sh -c "a & b"` does not, so the api would
-  never run its shutdown hooks and the runtime would `SIGKILL` the container ten
-  seconds later.
+- **It forwards `SIGTERM` to every child** (the api, the dashboard, and the
+  tunnel service when `TUNNEL_PORT` is set). `sh -c "a & b"` does not, so the api
+  would never run its shutdown hooks and the runtime would `SIGKILL` the container
+  ten seconds later. All at once is safe because the tunnel service drains: it
+  keeps the open peerings until the api has closed them (§4, #649).
 - **It exits non-zero when either process dies**, so the host restarts the
   container instead of leaving a dashboard serving 502s from a passthrough with
   nothing behind it.

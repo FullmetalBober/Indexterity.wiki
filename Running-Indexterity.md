@@ -170,8 +170,8 @@ docker build -f apps/web/Dockerfile -t indexterity-web .
 
 There is a third, for hosts that run one container per service and have no pods
 at all — Fly, Render, Cloud Run, a single VM. Same builds, same artefacts, both
-processes under a supervisor that is PID 1, forwards `SIGTERM` to both and exits
-non-zero if either dies:
+processes (three with the tunnel service) under a supervisor that is PID 1,
+forwards `SIGTERM` to each and exits non-zero if any dies:
 
 ```bash
 docker build -f deploy/all-in-one/Dockerfile -t indexterity-all-in-one .
