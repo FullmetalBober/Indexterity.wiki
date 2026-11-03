@@ -1916,7 +1916,8 @@ start stamp, so a reset inside the hole cannot be dated. When the clock came bac
   and the next real tick extends the stretch across it. A gap between rows is an
   **outage of ours**: a tick that cannot reach the database cannot record itself
   either. It is deployment-wide, read whole (one row per outage), and pruned past
-  the longest plan window.
+  the longest plan window. The migration backfills it from `cluster_pass_runs`
+  (14 days), which recovers the 2026-10-31 outage itself.
 - **What finalize does with it:**
   - **Observation.** A window that spans an outage of ours is neither observation
     nor reference in `observedWindow`, for both the drop's read gate and the
