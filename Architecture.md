@@ -1894,6 +1894,47 @@ wrong, because the counters it compares are **cumulative since mongod started**.
   - **Gaps:** a stretch with no run for longer than the slowest pace (four hours,
     plus an hour) breaks the line rather than drawing a level nobody measured.
 
+### 7.4.2 Losing Indexterity itself (#653, D191)
+
+§7.4.1 is the cluster going away. This is the other side of the same hole: the
+app down, its clock stopped, or its own database unreachable. In production on
+2026-10-31, Neon ran out of compute on the Free plan and no pass ran for three
+days. Nothing could say so, because the app cannot alert without its database.
+
+A stored series cannot tell the two apart. **Every gap rule above is about counter
+continuity, and none of them asks whether we were there.** The concrete harm was
+the latency gate. A 72-hour hole between two readings is one window in
+`windowsOf`, counted in full as observation, and a latency counter carries no
+start stamp, so a reset inside the hole cannot be dated. When the clock came back,
+17 hidden drops were about to be judged on windows like that.
+
+- **The ledger.** `observation_runs` holds one row per unbroken stretch of ticks
+  that reached the database: `[since, last_seen_at]`. The tick extends the current
+  stretch, or opens a new one past `OWN_OUTAGE_MS` (two hours: the slowest fast
+  cadence and one missed tick). It is written only by ticks that reach the
+  database. A ping answered from memory, so that Neon may sleep, writes nothing,
+  and the next real tick extends the stretch across it. A gap between rows is an
+  **outage of ours**: a tick that cannot reach the database cannot record itself
+  either. It is deployment-wide, read whole (one row per outage), and pruned past
+  the longest plan window.
+- **What finalize does with it:**
+  - **Observation.** A window that spans an outage of ours is neither observation
+    nor reference in `observedWindow`, for both the drop's read gate and the
+    build's write watch.
+  - **Deadlines.** The 3× wall-clock cap, the write watch's cap and the no-hide
+    engines' elapsed clock are not charged for the outage, so a drop is never
+    un-hidden for our downtime.
+  - **The trail.** Each hidden drop gets one line per outage it sat through:
+    `not watched: Indexterity itself was not running from … to …, so that stretch is not counted as observation, and the observe window moves out by …`.
+- **Not changed.**
+  - *Usage evidence.* Its counters carry a start stamp, so a hole is already
+    judged by whether a reset can be dated inside it (§D114).
+  - *The duty cycle `classify` reads before proposing.* That asks whether the
+    cluster can be observed, not whether we were watching.
+- **Not here:** detection of the outage while it is happening. The app cannot
+  report its own absence, so that needs an external dead-man's switch:
+  #654.
+
 ### 7.5 "Instant apply" for critical indexes — scoped
 
 Restricted to **creation only** — never an instant drop. "Critical" is defined
