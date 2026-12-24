@@ -1270,7 +1270,7 @@ no watch):
   a ring holds less than a day, the overview says so above the recommendations and
   links to the recipe for a bigger one in [Connecting a
   cluster](Connecting-a-cluster#giving-the-failure-check-its-day). On production,
-  `msb-app`'s 1 MB ring held about 47 minutes, and that used to be said only inside
+  `shop-app`'s 1 MB ring held about 47 minutes, and that used to be said only inside
   each HIDE line, after the hide.
 
 **One drop that cannot be hidden does not stop the others** (#630). Each drop runs
@@ -1308,7 +1308,7 @@ source exists, and nothing is hidden there anyway.
 
 #### Only a failure a hidden index can cause counts (#625)
 
-Production parked `msb-app.exercise · cycle.id_1` — a redundant prefix of three
+Production parked `shop-app.product · cycle.id_1` — a redundant prefix of three
 visible compound indexes, so every plan it offered was still on offer — on
 `3 failed operations since the hide, and none in the 54 minutes of history readable
 before it`. Two faults made that line. Every failure on the collection counted: a
